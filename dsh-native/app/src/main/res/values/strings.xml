@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DSH Native</string>
+    <string name="agent_channel_name">Agent Service</string>
+    <string name="agent_channel_desc">Shows when the AI agent is active</string>
+    <string name="daemon_channel_name">Background Tasks</string>
+    <string name="daemon_channel_desc">Shows when background tasks are running</string>
+    <string name="alert_channel_name">Agent Alerts</string>
+    <string name="alert_channel_desc">Important notifications from the agent</string>
+    <string name="notification_agent_ready">Agent is ready</string>
+    <string name="notification_agent_thinking">Processing request...</string>
+    <string name="stop_agent">Stop Agent</string>
+    <string name="accessibility_service_desc">DSH ScreenSense enables native UI tree reading, clicking, scrolling, text input, and screen automation across apps without ADB or root.</string>
+    <string name="device_admin_desc">Enables DSH Native lock-screen control and optional Device Owner silent package/permission capabilities.</string>
+</resources>

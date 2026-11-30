@@ -5,6 +5,29 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.3-native] - 2026-11-30
+
+Added `dsh-native/`: an independent, zero-Node, zero-`proot` pure native ARM64
+Android implementation (`862 KB` APK) alongside the existing `0.1.3` release.
+
+### Added
+
+- **Native C JNI Shell Pool (`dsh-native/app/src/main/cpp/dsh_native.c`)**:
+  Persistent warm `/system/bin/sh` workers with `poll()` + sentinel framing and
+  `forkpty()` interactive PTY sessions, compiled with `-march=armv8.1-a -O3` and
+  16 KB ELF page alignment (`libdshnative.so`).
+- **`TurboTools` & `AgentEngine`**: Composite/compound tools (`batch_exec`,
+  `project_recon`, `smart_read`, `patch_file`, `fast_search`,
+  `workspace_checkpoint`), zero-alloc SSE streaming with `reasoning_content`,
+  TLS pre-warming, loop detection, and offline `demoMode`.
+- **5-Tier Near-Root `ElevationManager`**: `su` -> Shizuku/Stellar Binder IPC ->
+  pure-Kotlin ADB TCP loopback (`AdbLoopbackClient`) -> `rish` -> Android
+  sandbox, paired with `DshAccessibilityService` (ScreenSense),
+  `DshDeviceAdminReceiver`, `SafBridge`, `AppInstaller`, `DaemonService`,
+  `PluginManager`, and a 5-tab Glass WebView IDE (`index.html`).
+- **Documentation**: Added
+  [docs/NATIVE_OPTIMIZATION_REPORT.md](docs/NATIVE_OPTIMIZATION_REPORT.md).
+
 ## [0.1.3] - 2026-11-15
 
 Repairs DeepSeek account sign-in for real: the engine's outbound HTTPS now has

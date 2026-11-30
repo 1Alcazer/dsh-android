@@ -14,6 +14,16 @@ WebView.
 This repository builds a signed, installable APK entirely on the device (and
 on any Linux host) without Gradle.
 
+> **New: [`dsh-native/`](dsh-native/) (DSH Native Android 0.1.3)** — A full
+> zero-Node, zero-`proot` native C + Kotlin rewrite (`862 KB` signed ARM64 APK)
+> featuring a persistent JNI shell pool (`poll()` + `forkpty()`, ~`0.49 ms/cmd`),
+> `TurboTools` (`batch_exec`, `project_recon`, `smart_read`, `patch_file`,
+> `fast_search`, `workspace_checkpoint`), zero-alloc SSE `AgentEngine`, 5-tier
+> near-root `ElevationManager` (Shizuku/Stellar Binder IPC, pure-Kotlin ADB TCP
+> loopback, `rish`, ScreenSense Accessibility, Device Admin, SAF),
+> `DaemonService`, `PluginManager`, and a 5-tab Glass WebView IDE. See
+> [docs/NATIVE_OPTIMIZATION_REPORT.md](docs/NATIVE_OPTIMIZATION_REPORT.md).
+
 ## Download
 
 Grab the signed APK from the latest release:
