@@ -28,7 +28,8 @@ on any Linux host) without Gradle.
 
 Grab the signed APK from the latest release:
 
-- [**DSH-Android-0.1.3.apk**](https://github.com/1Alcazer/dsh-android/releases/download/v0.1.3/DSH-Android-0.1.3.apk) (123.9 MiB, arm64)
+- [**DSH-Android-Preview.apk**](https://github.com/1Alcazer/dsh-android/releases/download/v0.1.3-native/DSH-Android-Preview.apk) (862 KB, native C+Kotlin `arm64-v8a`)
+- [**DSH-Android-0.1.3.apk**](https://github.com/1Alcazer/dsh-android/releases/download/v0.1.3/DSH-Android-0.1.3.apk) (123.9 MiB, bundled Node runtime `arm64`)
 - [All releases](https://github.com/1Alcazer/dsh-android/releases)
 
 Verify the download:
