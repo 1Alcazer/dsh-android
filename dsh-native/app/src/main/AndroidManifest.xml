@@ -22,17 +22,16 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Package Installation & Visibility -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-
     <!-- External Storage Access -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
-    <!-- System Overlay & Shizuku/Stellar Elevated Access -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Shizuku/Stellar Elevated Access -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <uses-feature
@@ -106,20 +105,6 @@
                 android:value="Background task scheduler, periodic automations, and local daemon runtime execution" />
         </service>
 
-        <!-- ScreenSense Accessibility Automation Service -->
-        <service
-            android:name=".service.DshAccessibilityService"
-            android:exported="true"
-            android:label="DSH ScreenSense"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
-
         <!-- Quick Settings Tile -->
         <service
             android:name=".service.DshQuickTileService"
@@ -131,21 +116,6 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
-
-        <!-- Device Admin / Device Owner Receiver -->
-        <receiver
-            android:name=".service.DshDeviceAdminReceiver"
-            android:description="@string/device_admin_desc"
-            android:exported="true"
-            android:label="DSH Control Admin"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/device_admin" />
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-            </intent-filter>
-        </receiver>
 
         <!-- Boot Receiver for Auto-Start -->
         <receiver

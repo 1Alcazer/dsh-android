@@ -9,11 +9,8 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
-import com.dsh.native_.service.AppInstaller
 import com.dsh.native_.service.DaemonService
 import com.dsh.native_.service.DaemonTask
-import com.dsh.native_.service.DshAccessibilityService
-import com.dsh.native_.service.DshDeviceAdminReceiver
 import com.dsh.native_.service.SafBridge
 import com.dsh.native_.shell.ElevationManager
 import org.json.JSONArray
@@ -21,8 +18,8 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Native Android device control, ScreenSense UI automation, SAF cross-app storage,
- * elevated shell execution, PackageInstaller, and persistent Daemon Cron tools.
+ * Native Android device control, UI automation via Shizuku/ADB (`uiautomator` + `input`),
+ * SAF cross-app storage, elevated shell execution, and persistent Daemon Cron tools.
  */
 object DeviceTools {
 
@@ -137,58 +134,79 @@ object DeviceTools {
         }
         registry.register(
             "ui_automate",
-            "ScreenSense cross-app UI inspection and automation (dump_tree, click_text, click_node, input_text, scroll, tap, swipe, global_key, screenshot) via native Accessibility or elevated ADB.",
+            "Cross-app UI inspection and automation (dump_tree, click_text, click_node, input_text, scroll, tap, swipe, global_key, screenshot) via elevated Shizuku/ADB/su.",
             params
         ) { args ->
-            val action = args.getString("action")
-            val acc = DshAccessibilityService.getInstance()
-            when (action) {
-                "dump_tree" -> acc?.dumpScreenTree(200)
-                    ?: if (elevation.detectHighestTier() != ElevationManager.Tier.SANDBOX) {
-                        elevation.executeElevated("uiautomator dump /data/local/tmp/dsh_ui.xml && cat /data/local/tmp/dsh_ui.xml").stdout.take(24000)
-                    } else "Error: Enable DSH ScreenSense Accessibility Service (or connect Shizuku/ADB)"
-                "click_text" -> acc?.clickByText(args.optString("text", ""))
-                    ?: "Error: DSH ScreenSense Accessibility Service not enabled"
-                "click_node" -> if (acc?.clickNode(args.optString("node_id", "")) == true) "Clicked node" else "Error: Node click failed"
-                "input_text" -> if (acc?.inputText(args.optString("text", ""), args.optString("node_id", "").ifBlank { null }) == true) "Text injected" else "Error: Input failed"
-                "scroll" -> if (acc?.scroll(args.optString("direction", "forward"), args.optString("node_id", "").ifBlank { null }) == true) "Scrolled" else "Error: Scroll failed"
+            if (elevation.detectHighestTier() == ElevationManager.Tier.SANDBOX) {
+                return@register "Error: Connect Shizuku/Stellar, ADB :5555, rish, or su for cross-app UI automation"
+            }
+            when (val action = args.getString("action")) {
+                "dump_tree" -> elevation.executeElevated("uiautomator dump /data/local/tmp/dsh_ui.xml >/dev/null && cat /data/local/tmp/dsh_ui.xml").stdout.take(24000)
+                "click_text" -> {
+                    val needle = args.optString("text", "")
+                    if (needle.isEmpty()) return@register "Error: text required"
+                    clickUiByAttr(elevation, needle)
+                }
+                "click_node" -> {
+                    val nodeId = args.optString("node_id", "")
+                    if (nodeId.isEmpty()) return@register "Error: node_id required"
+                    clickUiByAttr(elevation, nodeId)
+                }
+                "input_text" -> {
+                    val txt = args.optString("text", "").replace(" ", "%s").replace("'", "")
+                    elevation.executeElevated("input text '$txt'").let {
+                        if (it.exitCode == 0) "Text injected" else "Error: ${it.stderr}"
+                    }
+                }
+                "scroll" -> {
+                    val dir = args.optString("direction", "forward").lowercase()
+                    val coords = if (dir == "backward" || dir == "up") "540 500 540 1600 280" else "540 1600 540 500 280"
+                    elevation.executeElevated("input swipe $coords").let { "Scrolled $dir (exit=${it.exitCode})" }
+                }
                 "tap" -> {
-                    val x = args.optDouble("x", 0.0).toFloat()
-                    val y = args.optDouble("y", 0.0).toFloat()
-                    if (acc != null && acc.tap(x, y, args.optLong("ms", 50L))) "Tapped ($x,$y)"
-                    else if (elevation.detectHighestTier() != ElevationManager.Tier.SANDBOX) {
-                        elevation.executeElevated("input tap ${x.toInt()} ${y.toInt()}").let { "Elevated tap exit=${it.exitCode}" }
-                    } else "Error: Enable Accessibility or Shizuku/ADB"
+                    val x = args.optDouble("x", 0.0).toInt()
+                    val y = args.optDouble("y", 0.0).toInt()
+                    elevation.executeElevated("input tap $x $y").let { "Tapped ($x,$y) exit=${it.exitCode}" }
                 }
                 "swipe" -> {
-                    val x1 = args.optDouble("x", 0.0).toFloat()
-                    val y1 = args.optDouble("y", 0.0).toFloat()
-                    val x2 = args.optDouble("x2", 0.0).toFloat()
-                    val y2 = args.optDouble("y2", 0.0).toFloat()
+                    val x1 = args.optDouble("x", 0.0).toInt()
+                    val y1 = args.optDouble("y", 0.0).toInt()
+                    val x2 = args.optDouble("x2", 0.0).toInt()
+                    val y2 = args.optDouble("y2", 0.0).toInt()
                     val ms = args.optLong("ms", 280L)
-                    if (acc != null && acc.swipe(x1, y1, x2, y2, ms)) "Swiped"
-                    else if (elevation.detectHighestTier() != ElevationManager.Tier.SANDBOX) {
-                        elevation.executeElevated("input swipe ${x1.toInt()} ${y1.toInt()} ${x2.toInt()} ${y2.toInt()} $ms").let { "Elevated swipe exit=${it.exitCode}" }
-                    } else "Error: Enable Accessibility or Shizuku/ADB"
+                    elevation.executeElevated("input swipe $x1 $y1 $x2 $y2 $ms").let { "Swiped exit=${it.exitCode}" }
                 }
                 "global_key" -> {
-                    val k = args.optString("key", "back")
-                    if (acc?.performGlobalKey(k) == true) "Performed $k"
-                    else "Error: Accessibility global key '$k' failed or service disabled"
+                    val key = when (args.optString("key", "back").lowercase()) {
+                        "home" -> "KEYCODE_HOME"
+                        "recents", "app_switch" -> "KEYCODE_APP_SWITCH"
+                        "power" -> "KEYCODE_POWER"
+                        "lock", "sleep" -> "KEYCODE_SLEEP"
+                        "wake" -> "KEYCODE_WAKEUP"
+                        "notifications" -> "KEYCODE_NOTIFICATION"
+                        else -> "KEYCODE_BACK"
+                    }
+                    elevation.executeElevated("input keyevent $key").let { "Performed $key (exit=${it.exitCode})" }
                 }
                 "screenshot" -> {
-                    val out = File(context.cacheDir, "screen_${System.currentTimeMillis()}.png")
-                    if (acc != null && acc.captureScreenshot(out)) "Screenshot saved: ${out.absolutePath} (${out.length()} bytes)"
-                    else if (elevation.detectHighestTier() != ElevationManager.Tier.SANDBOX) {
-                        val tmp = "/data/local/tmp/dsh_cap_${System.currentTimeMillis()}.png"
-                        val r = elevation.executeElevated("screencap -p $tmp && ls -l $tmp")
-                        if (r.exitCode == 0) "Screenshot captured at $tmp\n${r.stdout}" else "Error: ${r.stderr}"
-                    } else "Error: Enable Accessibility (Android 11+) or Shizuku/ADB"
+                    val tmp = "/data/local/tmp/dsh_cap_${System.currentTimeMillis()}.png"
+                    val r = elevation.executeElevated("screencap -p $tmp && ls -l $tmp")
+                    if (r.exitCode == 0) "Screenshot captured at $tmp\n${r.stdout}" else "Error: ${r.stderr}"
                 }
-                "recent_events" -> DshAccessibilityService.getRecentEvents().joinToString("\n").ifEmpty { "(no events)" }
                 else -> "Error: Unknown ui_automate action: $action"
             }
         }
+    }
+
+    private fun clickUiByAttr(elevation: ElevationManager, needle: String): String {
+        val xml = elevation.executeElevated("uiautomator dump /data/local/tmp/dsh_ui.xml >/dev/null && cat /data/local/tmp/dsh_ui.xml").stdout
+        val pattern = Regex("""<node\b[^>]*?(?:text|content-desc|resource-id)="[^"]*${Regex.escape(needle)}[^"]*"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*>""", RegexOption.IGNORE_CASE)
+        val m = pattern.find(xml) ?: return "Error: No UI node matching '$needle'"
+        val (x1, y1, x2, y2) = m.destructured
+        val cx = (x1.toInt() + x2.toInt()) / 2
+        val cy = (y1.toInt() + y2.toInt()) / 2
+        val tapRes = elevation.executeElevated("input tap $cx $cy")
+        return "Tapped '$needle' at ($cx,$cy) exit=${tapRes.exitCode}"
     }
 
     private fun registerAppManager(registry: ToolRegistry, elevation: ElevationManager, context: Context) {
@@ -205,14 +223,14 @@ object DeviceTools {
             })
             put("required", JSONArray().apply { put("action") })
         }
-        registry.register("app_manager", "Manage Android apps: list, info, install (PackageInstaller/Shizuku/DeviceOwner), uninstall, start, stop, clear data, grant permissions", params) { args ->
+        registry.register("app_manager", "Manage Android apps: list, info, install (Shizuku/ADB), uninstall, start, stop, clear data, grant permissions", params) { args ->
             val action = args.getString("action")
             val pkgName = args.optString("package_name", "")
             val hasElev = elevation.detectHighestTier() != ElevationManager.Tier.SANDBOX
             when (action) {
                 "list" -> {
-                    val pm = context.packageManager
-                    pm.getInstalledApplications(0).map { it.packageName }.sorted().joinToString("\n")
+                    if (hasElev) elevation.executeElevated("pm list packages | sed 's/^package://' | sort").stdout
+                    else context.packageManager.getInstalledApplications(0).map { it.packageName }.sorted().joinToString("\n")
                 }
                 "info" -> {
                     if (pkgName.isEmpty()) "Error: package_name required"
@@ -232,8 +250,8 @@ object DeviceTools {
                     else if (hasElev) {
                         val r = elevation.executeElevated("pm install -r '$apk'")
                         if (r.exitCode == 0 && !r.stdout.contains("Failure", true)) "Installed silently: ${r.stdout}"
-                        else AppInstaller.installApk(context, apk)
-                    } else AppInstaller.installApk(context, apk)
+                        else "Install error: ${r.stdout} ${r.stderr}".trim()
+                    } else "Error: Connect Shizuku/ADB/su for APK installation"
                 }
                 "uninstall" -> if (pkgName.isEmpty()) "Error: package_name required" else if (hasElev) elevation.executeElevated("pm uninstall $pkgName").stdout else "Error: Elevation required"
                 "start" -> {
@@ -255,9 +273,8 @@ object DeviceTools {
                 "grant_perm" -> {
                     val perm = args.optString("permission", "")
                     if (pkgName.isEmpty() || perm.isEmpty()) "Error: package_name and permission required"
-                    else if (DshDeviceAdminReceiver.grantRuntimePermission(context, pkgName, perm)) "Granted $perm via DeviceOwner"
                     else if (hasElev) elevation.executeElevated("pm grant $pkgName $perm").let { if (it.exitCode == 0) "Granted $perm" else "Failed: ${it.stderr}" }
-                    else "Error: Shizuku/ADB/DeviceOwner required"
+                    else "Error: Shizuku/ADB/su required"
                 }
                 else -> "Error: Unknown action: $action"
             }
@@ -524,9 +541,6 @@ object DeviceTools {
         }
         registry.register("system_control", "System controls: screen wake/sleep/lock, volume, brightness, rotation, battery saver, logcat", params) { args ->
             val action = args.getString("action")
-            if (action == "lock_now") {
-                if (DshDeviceAdminReceiver.lockNow(context)) return@register "Screen locked via DeviceAdmin"
-            }
             if (action == "logcat") {
                 val lines = args.optInt("lines", 100).coerceIn(10, 500)
                 return@register elevation.executeElevated("logcat -d -t $lines").stdout

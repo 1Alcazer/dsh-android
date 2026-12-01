@@ -35,7 +35,7 @@ object SystemPrompt {
             |## Native & Near-Root Capabilities
             |- `bash`: Pre-warmed C epoll persistent shell pool (<1ms dispatch).
             |- `elevated_shell`: Runs at highest available privilege (`su` > Shizuku/Stellar Binder > ADB Loopback > `rish` > Sandbox).
-            |- `ui_automate`: ScreenSense Accessibility (`dump_tree`, `click_text`, `input_text`, `scroll`, `tap`, `swipe`, `screenshot`).
+            |- `ui_automate`: Cross-app UI automation via Shizuku/ADB (`dump_tree`, `click_text`, `input_text`, `scroll`, `tap`, `swipe`, `screenshot`).
             |- `app_manager`: Install/uninstall/start/stop/inspect APKs & permissions.
             |- `saf_files`: Read/write cross-app folders (e.g. `/Android/data`) via SAF grants.
             |- `daemon_cron`: Schedule persistent background jobs across restarts/reboots.

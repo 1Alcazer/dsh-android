@@ -21,7 +21,6 @@ import com.dsh.native_.engine.SessionManager
 import com.dsh.native_.plugin.PluginManager
 import com.dsh.native_.service.DaemonService
 import com.dsh.native_.service.DaemonTask
-import com.dsh.native_.service.DshDeviceAdminReceiver
 import com.dsh.native_.service.SafBridge
 import com.dsh.native_.shell.ElevationManager
 import com.dsh.native_.shell.NativeCore
@@ -56,8 +55,7 @@ class WebBridge(
     private val pluginManager: PluginManager,
     private val workspaceDir: File,
     private val context: Context,
-    private val onPickSafFolder: () -> Unit,
-    private val onRequestDeviceAdmin: () -> Unit
+    private val onPickSafFolder: () -> Unit
 ) {
     companion object {
         private const val TAG = "WebBridge"
@@ -441,17 +439,30 @@ class WebBridge(
     }
 
     @JavascriptInterface
-    fun openAccessibilitySettings() {
+    fun openAllFilesSettings() {
         mainHandler.post {
             runCatching {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val uri = android.net.Uri.parse("package:${context.packageName}")
+                    context.startActivity(
+                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, uri)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
             }
         }
     }
 
     @JavascriptInterface
-    fun requestDeviceAdmin() {
-        mainHandler.post { onRequestDeviceAdmin() }
+    fun openShizukuManager(): Boolean {
+        val pm = context.packageManager
+        val intent = pm.getLaunchIntentForPackage("moe.shizuku.manager")
+            ?: pm.getLaunchIntentForPackage("roro.stellar.manager")
+            ?: return false
+        mainHandler.post {
+            runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
+        return true
     }
 
     @JavascriptInterface
@@ -479,7 +490,10 @@ class WebBridge(
     }
 
     @JavascriptInterface
-    fun lockScreenNow(): Boolean = DshDeviceAdminReceiver.lockNow(context)
+    fun lockScreenNow(): Boolean {
+        val res = elevation.executeElevated("input keyevent KEYCODE_SLEEP", 5_000L)
+        return res.exitCode == 0
+    }
 
     // ==================== Workspace Files & Checkpoints API ====================
 

@@ -2,7 +2,6 @@ package com.dsh.native_
 
 import android.Manifest
 import android.app.Activity
-import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -31,7 +30,6 @@ import com.dsh.native_.engine.AgentListener
 import com.dsh.native_.engine.EngineConfig
 import com.dsh.native_.service.AgentService
 import com.dsh.native_.service.DaemonService
-import com.dsh.native_.service.DshDeviceAdminReceiver
 import com.dsh.native_.service.SafBridge
 import com.dsh.native_.tools.BashTool
 import com.dsh.native_.tools.DeviceTools
@@ -43,14 +41,13 @@ import org.json.JSONObject
 /**
  * Main Activity for DSH Native Android 0.1.3.
  * Hardware-accelerated edge-to-edge WebView host wired directly to C JNI ShellPool,
- * AgentEngine, TurboTools, ElevationManager, Accessibility ScreenSense, and SAF.
+ * AgentEngine, TurboTools, ElevationManager, and SAF.
  */
 class MainActivity : Activity() {
 
     companion object {
         private const val REQ_PERMISSIONS = 1001
         private const val REQ_SAF_TREE = 1002
-        private const val REQ_DEVICE_ADMIN = 1003
     }
 
     private lateinit var webView: WebView
@@ -135,8 +132,7 @@ class MainActivity : Activity() {
             pluginManager = app.pluginManager,
             workspaceDir = app.workspaceDir,
             context = this,
-            onPickSafFolder = { launchSafFolderPicker() },
-            onRequestDeviceAdmin = { launchDeviceAdminPrompt() }
+            onPickSafFolder = { launchSafFolderPicker() }
         )
         webBridge.attachWebView(webView)
         webView.addJavascriptInterface(webBridge, "DSH")
@@ -297,22 +293,12 @@ class MainActivity : Activity() {
         runCatching { startActivityForResult(intent, REQ_SAF_TREE) }
     }
 
-    private fun launchDeviceAdminPrompt() {
-        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, DshDeviceAdminReceiver.getComponent(this@MainActivity))
-            putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(R.string.device_admin_desc))
-        }
-        runCatching { startActivityForResult(intent, REQ_DEVICE_ADMIN) }
-    }
-
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_SAF_TREE && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             SafBridge.addPersistedTree(this, uri, data.flags)
-            webBridge.pushEvent("elevation_update", (application as DshApplication).elevationManager.getStatusJson().toString())
-        } else if (requestCode == REQ_DEVICE_ADMIN) {
             webBridge.pushEvent("elevation_update", (application as DshApplication).elevationManager.getStatusJson().toString())
         }
     }

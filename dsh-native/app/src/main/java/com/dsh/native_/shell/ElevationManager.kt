@@ -1,12 +1,8 @@
 package com.dsh.native_.shell
 
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.os.Environment
-import com.dsh.native_.service.DshAccessibilityService
-import com.dsh.native_.service.DshDeviceAdminReceiver
 import com.dsh.native_.service.SafBridge
 import org.json.JSONObject
 import java.io.File
@@ -20,7 +16,7 @@ import java.util.concurrent.TimeUnit
  *  2. Shizuku / Stellar Native Binder IPC (`uid=2000` ADB shell, zero external binaries)
  *  3. Local ADB TCP Loopback (`127.0.0.1:5555`, `uid=2000`, independent of Shizuku)
  *  4. External `rish` executable (if available)
- *  5. Native App Sandbox + Accessibility ScreenSense + Device Admin/Owner + SAF Tree Access
+ *  5. Native App Sandbox + SAF Tree Access + All-Files Storage
  */
 class ElevationManager(
     private val context: Context,
@@ -106,15 +102,12 @@ class ElevationManager(
     }
 
     fun getStatusJson(): JSONObject {
-        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
-        val adminComp = ComponentName(context, DshDeviceAdminReceiver::class.java)
-        val isAdmin = runCatching { dpm?.isAdminActive(adminComp) == true }.getOrDefault(false)
-        val isOwner = runCatching { dpm?.isDeviceOwnerApp(context.packageName) == true }.getOrDefault(false)
         val allFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
         val shizukuAlive = shizukuBridge.isBinderAlive()
         val shizukuPerm = if (shizukuAlive) shizukuBridge.hasBinderPermission() else false
         val adbTcp = adbClient.isLoopbackReachable()
         val activeTier = detectHighestTier()
+        val uiAutoReady = activeTier != Tier.SANDBOX
 
         return JSONObject().apply {
             put("activeTier", activeTier.name)
@@ -125,9 +118,7 @@ class ElevationManager(
             put("shizukuUid", if (shizukuAlive) shizukuBridge.getServerUid() else -1)
             put("rishAvailable", shizukuBridge.findRishPath() != null)
             put("adbLoopbackAvailable", adbTcp)
-            put("accessibilityEnabled", DshAccessibilityService.isConnected())
-            put("deviceAdminActive", isAdmin)
-            put("deviceOwnerActive", isOwner)
+            put("uiAutomationReady", uiAutoReady)
             put("allFilesAccess", allFiles)
             put("safTreeCount", SafBridge.listTrees(context).size)
         }

@@ -16,7 +16,10 @@ class DshQuickTileService : TileService() {
             state = Tile.STATE_ACTIVE
             label = "DSH Native"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                subtitle = if (DshAccessibilityService.isConnected()) "ScreenSense ON" else "Ready"
+                val tier = runCatching {
+                    (application as com.dsh.native_.DshApplication).elevationManager.detectHighestTier().name
+                }.getOrDefault("READY")
+                subtitle = tier
             }
             updateTile()
         }

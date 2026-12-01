@@ -1,107 +1,15 @@
 package com.dsh.native_.service
 
-import android.app.PendingIntent
-import android.app.admin.DeviceAdminReceiver
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInstaller
 import android.net.Uri
-import android.os.Build
 import android.provider.DocumentsContract
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-
-/**
- * Device Admin & Device Owner receiver.
- * Unlocks screen-lock control always, and silent APK installation, silent runtime permission grants,
- * app hiding/suspension, and reboot when provisioned as Device Owner (`dpm set-device-owner`).
- */
-class DshDeviceAdminReceiver : DeviceAdminReceiver() {
-
-    override fun onEnabled(context: Context, intent: Intent) {
-        super.onEnabled(context, intent)
-    }
-
-    companion object {
-        fun getComponent(context: Context): ComponentName =
-            ComponentName(context, DshDeviceAdminReceiver::class.java)
-
-        fun isAdminActive(context: Context): Boolean {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-            return dpm.isAdminActive(getComponent(context))
-        }
-
-        fun isDeviceOwner(context: Context): Boolean {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-            return dpm.isDeviceOwnerApp(context.packageName)
-        }
-
-        fun lockNow(context: Context): Boolean {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-            if (!dpm.isAdminActive(getComponent(context))) return false
-            dpm.lockNow()
-            return true
-        }
-
-        fun grantRuntimePermission(context: Context, targetPkg: String, perm: String): Boolean {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-            if (!dpm.isDeviceOwnerApp(context.packageName)) return false
-            return dpm.setPermissionGrantState(
-                getComponent(context), targetPkg, perm,
-                DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED
-            )
-        }
-
-        fun rebootDevice(context: Context): Boolean {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !dpm.isDeviceOwnerApp(context.packageName)) return false
-            dpm.reboot(getComponent(context))
-            return true
-        }
-    }
-}
-
-/**
- * Native PackageInstaller session installer.
- * Performs one-tap system installer flow normally, or silent zero-prompt install when Device Owner.
- */
-object AppInstaller {
-    const val ACTION_INSTALL_RESULT = "com.dsh.native_.ACTION_INSTALL_RESULT"
-
-    fun installApk(context: Context, apkPath: String): String {
-        val file = File(apkPath)
-        if (!file.isFile) return "Error: APK file not found: $apkPath"
-        return try {
-            val installer = context.packageManager.packageInstaller
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            val sessionId = installer.createSession(params)
-            installer.openSession(sessionId).use { session ->
-                session.openWrite("base.apk", 0, file.length()).use { out ->
-                    FileInputStream(file).use { inp -> inp.copyTo(out, 65536) }
-                    session.fsync(out)
-                }
-                val intent = Intent(ACTION_INSTALL_RESULT).setPackage(context.packageName)
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-                val pi = PendingIntent.getBroadcast(context, sessionId, intent, flags)
-                session.commit(pi.intentSender)
-            }
-            if (DshDeviceAdminReceiver.isDeviceOwner(context)) {
-                "Silent Device-Owner APK install committed for ${file.name}"
-            } else {
-                "PackageInstaller session committed for ${file.name} (confirm in system dialog if prompted)"
-            }
-        } catch (t: Throwable) {
-            "Error installing APK: ${t.message}"
-        }
-    }
-}
 
 /**
  * Cross-App Storage Access Framework (SAF) Bridge.
