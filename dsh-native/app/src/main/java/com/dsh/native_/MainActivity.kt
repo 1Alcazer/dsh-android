@@ -17,7 +17,9 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
 import android.webkit.JsResult
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -48,11 +50,14 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_PERMISSIONS = 1001
         private const val REQ_SAF_TREE = 1002
+        private const val REQ_FILE_CHOOSER = 1004
     }
 
     private lateinit var webView: WebView
     private lateinit var engine: AgentEngine
     private lateinit var webBridge: WebBridge
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var nativeServerPort: Int = 0
 
     private var agentService: AgentService? = null
     private var serviceBound = false
@@ -136,6 +141,17 @@ class MainActivity : Activity() {
         )
         webBridge.attachWebView(webView)
         webView.addJavascriptInterface(webBridge, "DSH")
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun openInBrowser(url: String) {
+                runOnUiThread {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                }
+            }
+
+            @JavascriptInterface
+            fun getServerPort(): Int = nativeServerPort
+        }, "DSH_HOST")
 
         engine.setListener(object : AgentListener {
             override fun onStreamToken(token: String) {
@@ -178,7 +194,21 @@ class MainActivity : Activity() {
             }
         })
 
-        webView.loadUrl("file:///android_asset/web/index.html")
+        if (com.dsh.native_.shell.NativeCore.isNativeLoaded) {
+            nativeServerPort = runCatching {
+                com.dsh.native_.shell.NativeCore.nativeServerStart(
+                    "127.0.0.1",
+                    0,
+                    app.workspaceDir.absolutePath,
+                    filesDir.absolutePath
+                )
+            }.getOrDefault(-1)
+        }
+        if (nativeServerPort > 0) {
+            webView.loadUrl("http://127.0.0.1:$nativeServerPort/")
+        } else {
+            webView.loadUrl("file:///android_asset/web/index.html")
+        }
         startServices()
         requestStartupPermissions()
         handleIntent(intent)
@@ -252,6 +282,28 @@ class MainActivity : Activity() {
                 result?.confirm()
                 return true
             }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                this@MainActivity.filePathCallback?.onReceiveValue(null)
+                this@MainActivity.filePathCallback = filePathCallback
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                val chooser = Intent.createChooser(intent, "Upload file(s) to DSH")
+                return runCatching {
+                    startActivityForResult(chooser, REQ_FILE_CHOOSER)
+                    true
+                }.getOrElse {
+                    this@MainActivity.filePathCallback = null
+                    false
+                }
+            }
         }
     }
 
@@ -296,6 +348,22 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE_CHOOSER) {
+            val cb = filePathCallback
+            filePathCallback = null
+            if (cb != null) {
+                val results: Array<Uri>? = if (resultCode == RESULT_OK && data != null) {
+                    val clip = data.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
+                    } else {
+                        data.data?.let { arrayOf(it) }
+                    }
+                } else null
+                cb.onReceiveValue(results)
+            }
+            return
+        }
         if (requestCode == REQ_SAF_TREE && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             SafBridge.addPersistedTree(this, uri, data.flags)

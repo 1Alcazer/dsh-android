@@ -33,12 +33,50 @@ mkdir -p "${BUILD_DIR}/compiled_res" "${BUILD_DIR}/gen" "${BUILD_DIR}/classes" "
 
 T0=$(date +%s%3N)
 
-echo "[1/7] Compiling native ARM64 C/JNI engine (16KB page-aligned)..."
-clang -shared -fPIC -O3 -flto -march=armv8.1-a -Wall -Wextra \
-  -Wl,-z,max-page-size=16384 \
-  -I/data/user/0/com.agy/files/usr/include \
-  "${CPP_DIR}/dsh_native.c" \
-  -llog -o "${JNI_LIBS_DIR}/arm64-v8a/libdshnative.so"
+echo "[1/7] Compiling Hybrid Zig + C11 + C++20 + Rust ARM64 engine (16KB page-aligned)..."
+CORE_DIR="${SCRIPT_DIR}/core"
+CORE_BUILD="${CORE_DIR}/build"
+mkdir -p "$CORE_BUILD" "${JNI_LIBS_DIR}/arm64-v8a"
+
+# 1a. Zig 0.17.1 SIMD, SHA256 & WebAssembly JIT VM
+zig build-obj -O ReleaseFast -target aarch64-linux-android -fPIC \
+  -femit-bin="${CORE_BUILD}/dsh_zig.o" "${CORE_DIR}/zig/dsh_zig.zig"
+
+# 1b. C11 JNI shell/pty core + C++20 CoW VFS, warm shell pool, JNI HTTP/CoW trampoline
+clang -c -fPIC -O3 -flto=thin -march=armv8.1-a -Wall -Wextra \
+  "${CPP_DIR}/dsh_native.c" -o "${CORE_BUILD}/dsh_native.o"
+clang++ -c -O3 -std=c++20 -fno-exceptions -fno-rtti -fPIC -march=armv8.1-a -Wall -Wextra \
+  "${CORE_DIR}/cpp/cow_vfs.cpp" -o "${CORE_BUILD}/cow_vfs.o"
+clang++ -c -O3 -std=c++20 -fno-exceptions -fno-rtti -fPIC -march=armv8.1-a -Wall -Wextra \
+  "${CORE_DIR}/cpp/sys_shell.cpp" -o "${CORE_BUILD}/sys_shell.o"
+clang++ -c -O3 -std=c++20 -fno-exceptions -fno-rtti -fPIC -march=armv8.1-a -Wall -Wextra \
+  "${CORE_DIR}/cpp/jni_bridge.cpp" -o "${CORE_BUILD}/jni_bridge.o"
+
+# 1c. Archive C/C++/Zig objects and build standalone dshd CLI binary
+llvm-ar rcs "${CORE_BUILD}/libdsh_native_czig.a" \
+  "${CORE_BUILD}/dsh_native.o" "${CORE_BUILD}/cow_vfs.o" \
+  "${CORE_BUILD}/sys_shell.o" "${CORE_BUILD}/jni_bridge.o" "${CORE_BUILD}/dsh_zig.o"
+
+rustc --crate-name dsh_core --crate-type rlib --edition 2021 -O -C opt-level=3 -C lto=thin \
+  "${CORE_DIR}/rust/src/lib.rs" -o "${CORE_BUILD}/libdsh_core.rlib"
+
+rustc --crate-name dshd --crate-type bin --edition 2021 -O -C opt-level=3 -C lto=thin \
+  "${CORE_DIR}/rust/src/main.rs" --extern "dsh_core=${CORE_BUILD}/libdsh_core.rlib" \
+  -L "${CORE_BUILD}" -l static=dsh_native_czig -l log -l dl -o "${CORE_BUILD}/dshd"
+llvm-strip --strip-unneeded "${CORE_BUILD}/dshd"
+
+# 1d. Link unified libdshnative.so via staticlib + clang -shared so ALL C/C++ JNIEXPORT + Rust/Zig symbols export cleanly!
+rustc --crate-name dsh_core_static --crate-type staticlib --edition 2021 -O -C opt-level=3 -C lto=thin \
+  "${CORE_DIR}/rust/src/lib.rs" -o "${CORE_BUILD}/libdsh_core_static.a"
+
+clang -shared -fPIC -Wl,-z,max-page-size=16384 -Wl,--gc-sections \
+  "${CORE_BUILD}/dsh_native.o" \
+  "${CORE_BUILD}/jni_bridge.o" \
+  "${CORE_BUILD}/cow_vfs.o" \
+  "${CORE_BUILD}/sys_shell.o" \
+  "${CORE_BUILD}/dsh_zig.o" \
+  "${CORE_BUILD}/libdsh_core_static.a" \
+  -llog -ldl -lm -o "${JNI_LIBS_DIR}/arm64-v8a/libdshnative.so"
 llvm-strip --strip-unneeded "${JNI_LIBS_DIR}/arm64-v8a/libdshnative.so"
 
 echo "[2/7] Checking debug keystore..."

@@ -28,6 +28,7 @@ __pycache__/
 
 # dsh-native standalone build artifacts & local SDK/toolchain jars
 dsh-native/build/
+dsh-native/core/build/
 dsh-native/keystore/
 dsh-native/android-stubs/
 dsh-native/app/libs/

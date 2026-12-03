@@ -69,4 +69,81 @@ object NativeCore {
     ): String
 
     @JvmStatic external fun nativeMonotonicNs(): Long
+
+    // ==================== Hybrid Rust + Zig + C++20 Server & CoW Bridge ====================
+
+    @JvmStatic external fun nativeServerStart(
+        host: String,
+        port: Int,
+        workspace: String,
+        dataDir: String
+    ): Int
+
+    @JvmStatic external fun nativeServerPort(): Int
+
+    @JvmStatic external fun nativeServerStop()
+
+    @JvmStatic external fun nativeOnHttpChunk(handle: Long, chunk: ByteArray, len: Int)
+
+    @JvmStatic external fun nativeCowBegin(workspace: String, worldId: String, parentStep: Int): String
+
+    @JvmStatic external fun nativeCowSpeculate(workspace: String, branches: Array<String>, verifyCmd: String): String
+
+    /**
+     * Native Conscrypt/BoringSSL HTTPS bridge invoked directly from Rust when running inside Android APK.
+     * Supports streaming SSE chunks back through [nativeOnHttpChunk] cleanly.
+     */
+    @JvmStatic
+    fun jniHttpsRequest(
+        method: String,
+        urlStr: String,
+        headersJson: String,
+        body: ByteArray?,
+        chunkHandle: Long,
+        statusOut: IntArray
+    ): ByteArray? {
+        return try {
+            val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = 20_000
+                readTimeout = 120_000
+                instanceFollowRedirects = false
+                doInput = true
+                val hdrs = org.json.JSONObject(headersJson)
+                val keys = hdrs.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    setRequestProperty(k, hdrs.optString(k, ""))
+                }
+                if (body != null && body.isNotEmpty() || method == "POST" || method == "PUT" || method == "PATCH") {
+                    doOutput = true
+                    outputStream.use { os ->
+                        if (body != null && body.isNotEmpty()) os.write(body)
+                    }
+                }
+            }
+            val code = conn.responseCode
+            statusOut[0] = code
+            val stream = if (code in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val baos = java.io.ByteArrayOutputStream()
+            if (stream != null) {
+                val buf = ByteArray(8192)
+                stream.use { ins ->
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        if (chunkHandle != 0L && isNativeLoaded) {
+                            nativeOnHttpChunk(chunkHandle, buf, n)
+                        }
+                        baos.write(buf, 0, n)
+                    }
+                }
+            }
+            conn.disconnect()
+            baos.toByteArray()
+        } catch (t: Throwable) {
+            statusOut[0] = -1
+            (t.message ?: "HTTPS failed").toByteArray(Charsets.UTF_8)
+        }
+    }
 }

@@ -5,6 +5,31 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.3-hybrid-native] - 2026-12-03
+
+Rewrote the latest PC DeepSeek Harness (`0.2.3-alpha.3`) from TypeScript into a
+**Hybrid Rust + Zig + C/C++20** native ARM64 engine (`5.3 MB` live RSS, `1.8 MB`
+Play-Protect-clean APK, `948 KB` standalone `dshd` server).
+
+### Added
+
+- **Hybrid Polyglot Native Core (`dsh-native/core/`)**:
+  - **Zig (`dsh_zig.zig`)**: `@Vector(16, u8)` ARM64 NEON SIMD scanner, SHA-256,
+    spec-compliant WebAssembly 1.0 binary encoder (`zig_wasm_compile`), and
+    deterministic in-process WASM Stack VM (`zig_wasm_exec`) with fuel meter and
+    `DeoptGuard` traps.
+  - **C++20 (`cow_vfs.cpp`, `sys_shell.cpp`, `jni_bridge.cpp`)**: Kernel-level
+    Copy-on-Write (`FICLONE`/CAS hardlink) world micro-snapshots, 4-way
+    concurrent speculative parallel branching, time-travel workspace/DB rewind,
+    persistent warm `/system/bin/sh` pool (`~1.3 ms/cmd`), C POSIX regex grep,
+    mobile thermal/RAM governor, and full JNI/Conscrypt bridge.
+  - **Rust (`rust/src/*.rs`)**: Multi-threaded HTTP/1.1 + SSE + RFC6455
+    WebSocket (`/api/remote.mux`) server (`127.0.0.1`), 2PC HTTP mutation staging
+    proxy, DeepSeek Account PKCE OAuth (`x-dsh-auth-token`), dual Anthropic
+    Messages & OpenAI streaming client, and `WebChromeClient.onShowFileChooser` +
+    `/api/upload` (`multipart/form-data`, `application/octet-stream`, base64)
+    with binary PNG/JPEG/WebP/GIF dimension sniffing.
+
 ## [0.1.3-native] - 2026-11-30
 
 Added `dsh-native/`: an independent, zero-Node, zero-`proot` pure native ARM64
