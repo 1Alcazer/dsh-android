@@ -51,11 +51,18 @@ clang++ -c -O3 -std=c++20 -fno-exceptions -fno-rtti -fPIC -march=armv8.1-a -Wall
   "${CORE_DIR}/cpp/sys_shell.cpp" -o "${CORE_BUILD}/sys_shell.o"
 clang++ -c -O3 -std=c++20 -fno-exceptions -fno-rtti -fPIC -march=armv8.1-a -Wall -Wextra \
   "${CORE_DIR}/cpp/jni_bridge.cpp" -o "${CORE_BUILD}/jni_bridge.o"
+clang++ -c -O3 -std=c++20 -fno-exceptions -fno-rtti -fPIC -march=armv8.1-a -Wall -Wextra \
+  "${CORE_DIR}/cpp/extras_ptc_sqlite.cpp" -o "${CORE_BUILD}/extras_ptc_sqlite.o"
+
+# 1b-2. Stage ARM64 developer workstation tools (bash, git, rg, curl, qjs, sqlite3, libssl, certs, fonts)
+echo "[1b/7] Staging ARM64 native workstation binaries & assets..."
+python3 "${SCRIPT_DIR}/tools/stage_workstation.py"
 
 # 1c. Archive C/C++/Zig objects and build standalone dshd CLI binary
 llvm-ar rcs "${CORE_BUILD}/libdsh_native_czig.a" \
   "${CORE_BUILD}/dsh_native.o" "${CORE_BUILD}/cow_vfs.o" \
-  "${CORE_BUILD}/sys_shell.o" "${CORE_BUILD}/jni_bridge.o" "${CORE_BUILD}/dsh_zig.o"
+  "${CORE_BUILD}/sys_shell.o" "${CORE_BUILD}/jni_bridge.o" \
+  "${CORE_BUILD}/extras_ptc_sqlite.o" "${CORE_BUILD}/dsh_zig.o"
 
 rustc --crate-name dsh_core --crate-type rlib --edition 2021 -O -C opt-level=3 -C lto=thin \
   "${CORE_DIR}/rust/src/lib.rs" -o "${CORE_BUILD}/libdsh_core.rlib"
@@ -74,6 +81,7 @@ clang -shared -fPIC -Wl,-z,max-page-size=16384 -Wl,--gc-sections \
   "${CORE_BUILD}/jni_bridge.o" \
   "${CORE_BUILD}/cow_vfs.o" \
   "${CORE_BUILD}/sys_shell.o" \
+  "${CORE_BUILD}/extras_ptc_sqlite.o" \
   "${CORE_BUILD}/dsh_zig.o" \
   "${CORE_BUILD}/libdsh_core_static.a" \
   -llog -ldl -lm -o "${JNI_LIBS_DIR}/arm64-v8a/libdshnative.so"
@@ -119,7 +127,7 @@ WORK_APK="${BUILD_DIR}/app.work.apk"
 cp "${BUILD_DIR}/app.res.apk" "$WORK_APK"
 zip -jq "$WORK_APK" "${BUILD_DIR}/dex/"*.dex
 (cd "${SCRIPT_DIR}/app/src/main" && zip -rq "$WORK_APK" assets)
-(cd "${JNI_LIBS_DIR}/.." && zip -rq -0 "$WORK_APK" jniLibs/arm64-v8a/libdshnative.so) || true
+(cd "${JNI_LIBS_DIR}/.." && zip -rq -0 "$WORK_APK" jniLibs/arm64-v8a) || true
 
 # Repack cleanly in Python: rename jniLibs/ -> lib/, store resources.arsc & .so & already-stored assets UNCOMPRESSED,
 # align .so to 16384-byte data boundaries and ALL stored entries to 4-byte boundaries using Android's 0xD935 tag

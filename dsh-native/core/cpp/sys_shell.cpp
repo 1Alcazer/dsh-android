@@ -264,7 +264,7 @@ static void grep_rec(const char* dir, const char* rel, regex_t* re, int32_t max_
             int lineno = 0;
             while (fgets(line, sizeof(line), f) && *found < max_matches && *pos + 256 < out_cap) {
                 lineno++;
-                if (memchr(line, '\0', strlen(line)) && regexec(re, line, 0, nullptr, 0) == 0) {
+                if (line[0] && regexec(re, line, 0, nullptr, 0) == 0) {
                     size_t ll = strlen(line);
                     while (ll && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = '\0';
                     if (ll > 180) { line[180] = '.'; line[181] = '.'; line[182] = '.'; line[183] = '\0'; }

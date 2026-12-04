@@ -33,3 +33,4 @@ dsh-native/keystore/
 dsh-native/android-stubs/
 dsh-native/app/libs/
 dsh-native/app/src/main/jniLibs/
+dsh-native/app/src/main/assets/workstation.tar.gz

@@ -1,443 +1,907 @@
-//! Embedded Mobile-First DSH 0.2.3 Hybrid Web Studio UI (Served natively by Rust HTTP/WS Server).
+//! Embedded Desktop-Parity + Mobile-Native DSH 0.2.3-alpha.3 Workstation UI.
+//! Uses @deepseek-ai/dsh-web-frontend aesthetics, Montserrat typography,
+//! SQLite FTS5 search, live OpenCode Zen/Go/Free & DeepSeek model catalog,
+//! forkpty() Bash 5.3 terminal, QuickJS PTC REPL, CoW Reality Studio & WASM JIT.
 
-pub const INDEX_HTML: &str = r#"<!DOCTYPE html>
+pub const INDEX_HTML: &str = r####"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
-<title>DSH Native Hybrid 0.2.3</title>
+<title>DeepSeek Harness · ARM64 Workstation</title>
+<link rel="icon" type="image/svg+xml" href="/favicon-dark.svg" />
 <style>
-:root{--bg:#090d14;--card:rgba(20,27,38,.88);--border:rgba(148,163,184,.16);--accent:#4d6bfe;--cyan:#22d3ee;--green:#10b981;--amber:#f59e0b;--red:#ef4444;--t1:#f1f5f9;--t2:#94a3b8;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+@font-face{font-family:Montserrat;font-style:normal;font-weight:300;font-display:swap;src:url(/assets/fonts/montserrat-light-Cvd2VjE_.woff2) format("woff2")}
+@font-face{font-family:Montserrat;font-style:normal;font-weight:400;font-display:swap;src:url(/assets/fonts/montserrat-regular-DYep38cA.woff2) format("woff2")}
+@font-face{font-family:Montserrat;font-style:normal;font-weight:500;font-display:swap;src:url(/assets/fonts/montserrat-medium-B4OyO9CN.woff2) format("woff2")}
+
+:root {
+  --bg-base: #ffffff;
+  --bg-elev: #f6f7f9;
+  --bg-card: #ffffff;
+  --bg-hover: rgba(15,17,21,.05);
+  --txt-1: #0f1115;
+  --txt-2: #4b5059;
+  --txt-3: #81858c;
+  --border: rgba(0,0,0,.10);
+  --brand: #4d6bfe;
+  --brand-soft: rgba(77,107,254,.12);
+  --cyan: #0891b2;
+  --green: #059669;
+  --amber: #d97706;
+  --red: #dc2626;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+body[data-ds-dark-theme] {
+  --bg-base: #0f1115;
+  --bg-elev: #151922;
+  --bg-card: #1a1f2b;
+  --bg-hover: rgba(255,255,255,.06);
+  --txt-1: #f9fafb;
+  --txt-2: #cfd3d6;
+  --txt-3: #8b929d;
+  --border: rgba(255,255,255,.11);
+  --brand: #4d6bfe;
+  --brand-soft: rgba(77,107,254,.18);
+  --cyan: #22d3ee;
+  --green: #10b981;
+  --amber: #f59e0b;
+  --red: #ef4444;
+}
+
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;padding:0;height:100%;background:radial-gradient(circle at top right,#121c33,var(--bg) 55%);color:var(--t1);font-family:system-ui,-apple-system,sans-serif;font-size:14px;overflow:hidden}
-.app{display:flex;flex-direction:column;height:100dvh}
-.hdr{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--border);background:rgba(9,13,20,.9);backdrop-filter:blur(12px)}
-.brand{display:flex;align-items:center;gap:8px;font-weight:700;letter-spacing:-.02em}
-.pill{font-size:10px;padding:3px 8px;border-radius:99px;background:rgba(77,107,254,.18);color:#93c5fd;border:1px solid rgba(77,107,254,.35);font-family:var(--mono)}
-.pill.ok{background:rgba(16,185,129,.16);color:#6ee7b7;border-color:rgba(16,185,129,.35)}
-.main{flex:1;overflow:hidden;position:relative}
-.pane{position:absolute;inset:0;overflow-y:auto;padding:12px;display:none;flex-direction:column;gap:10px}
-.pane.active{display:flex}
-.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}
-.ctitle{display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:13px;color:var(--cyan)}
-.chat-log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:8px}
-.msg{padding:10px 12px;border-radius:12px;line-height:1.45;word-break:break-word;white-space:pre-wrap}
-.msg.user{align-self:flex-end;max-width:88%;background:linear-gradient(135deg,#3b5bfd,#4d6bfe);color:#fff}
-.msg.assistant{align-self:flex-start;max-width:96%;background:var(--card);border:1px solid var(--border)}
-.msg.tool{font-family:var(--mono);font-size:11px;background:rgba(15,23,42,.9);border-left:3px solid var(--cyan);color:#cbd5e1;max-height:220px;overflow:auto}
-.msg.reason{font-size:12px;color:var(--t2);border-left:2px solid var(--amber);padding-left:8px;font-style:italic}
-.att-bar{display:flex;gap:6px;flex-wrap:wrap}
-.att-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:8px;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.3);font-size:11px}
-.composer{display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--border);background:rgba(9,13,20,.95)}
-.row{display:flex;gap:6px;align-items:center}
-input,textarea,select{width:100%;background:#0f1623;color:var(--t1);border:1px solid var(--border);border-radius:10px;padding:8px 10px;font:inherit;outline:none}
-textarea{resize:none;min-height:42px;max-height:110px}
-button{cursor:pointer;border:1px solid var(--border);background:#172030;color:var(--t1);border-radius:10px;padding:8px 12px;font-weight:600;font-size:12px}
-button.pri{background:var(--accent);border-color:var(--accent);color:#fff}
-button.ok{background:rgba(16,185,129,.2);border-color:var(--green);color:#6ee7b7}
-button.warn{background:rgba(245,158,11,.18);border-color:var(--amber);color:#fcd34d}
-.dock{display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--border);background:rgba(9,13,20,.96);padding-bottom:env(safe-area-inset-bottom)}
-.dock button{border:none;background:none;border-radius:0;padding:10px 4px;font-size:11px;color:var(--t2)}
-.dock button.active{color:var(--cyan);box-shadow:inset 0 2px 0 var(--cyan)}
-pre{margin:0;font-family:var(--mono);font-size:11px;background:#06090f;border:1px solid var(--border);border-radius:8px;padding:8px;overflow:auto;max-height:240px;white-space:pre-wrap}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.stat-row{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(255,255,255,.05);font-size:12px}
+html,body{margin:0;padding:0;height:100%;background:var(--bg-base);color:var(--txt-1);font-family:Montserrat,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:13.5px;overflow:hidden}
+button,input,select,textarea{font-family:inherit;color:inherit}
+
+.shell{display:flex;flex-direction:column;height:100dvh;width:100vw}
+.topbar{height:48px;min-height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-bottom:1px solid var(--border);background:var(--bg-elev);gap:8px;z-index:20}
+.tb-left,.tb-right{display:flex;align-items:center;gap:6px;min-width:0}
+.brand{display:flex;align-items:center;gap:7px;font-weight:600;letter-spacing:.02em;white-space:nowrap}
+.brand img{width:20px;height:20px;border-radius:5px}
+.badge{font-size:10.5px;padding:2px 7px;border-radius:99px;border:1px solid var(--border);background:var(--bg-card);color:var(--txt-2);font-family:var(--mono);white-space:nowrap}
+.badge.brand{background:var(--brand-soft);border-color:rgba(77,107,254,.4);color:#7fa0ff;cursor:pointer}
+.badge.ok{background:rgba(16,185,129,.14);border-color:rgba(16,185,129,.35);color:var(--green)}
+.icon-btn{background:var(--bg-card);border:1px solid var(--border);border-radius:8px;padding:5px 9px;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.icon-btn:hover{background:var(--bg-hover)}
+.icon-btn.pri{background:var(--brand);border-color:var(--brand);color:#fff}
+.icon-btn.ok{background:rgba(16,185,129,.18);border-color:var(--green);color:var(--green)}
+.icon-btn.warn{background:rgba(245,158,11,.15);border-color:var(--amber);color:var(--amber)}
+
+.workspace{flex:1;display:flex;min-height:0;position:relative;overflow:hidden}
+.sidebar{width:265px;min-width:265px;border-right:1px solid var(--border);background:var(--bg-elev);display:flex;flex-direction:column;min-height:0;transition:margin .18s ease}
+.sidebar.collapsed{margin-left:-265px}
+.center{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg-base);position:relative}
+.workbench{width:410px;min-width:410px;border-left:1px solid var(--border);background:var(--bg-elev);display:flex;flex-direction:column;min-height:0;transition:margin .18s ease}
+.workbench.collapsed{margin-right:-410px}
+
+@media (max-width:959px){
+  .sidebar{position:absolute;top:0;bottom:0;left:0;z-index:30;box-shadow:8px 0 28px rgba(0,0,0,.45)}
+  .sidebar.collapsed{margin-left:-280px}
+  .workbench{position:absolute;top:0;bottom:0;right:0;width:min(100vw,430px);min-width:0;z-index:30;box-shadow:-8px 0 28px rgba(0,0,0,.45)}
+  .workbench.collapsed{margin-right:-450px}
+  .hide-sm{display:none!important}
+}
+
+.side-hdr{padding:10px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:7px}
+.filter-row{display:flex;gap:4px}
+.filter-pill{flex:1;font-size:11px;padding:4px 6px;border-radius:6px;border:1px solid var(--border);background:transparent;cursor:pointer;color:var(--txt-3)}
+.filter-pill.active{background:var(--brand-soft);color:var(--txt-1);border-color:rgba(77,107,254,.4)}
+.sess-list{flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:4px}
+.sess-item{padding:8px 9px;border-radius:9px;border:1px solid transparent;cursor:pointer;display:flex;flex-direction:column;gap:4px}
+.sess-item:hover{background:var(--bg-hover)}
+.sess-item.active{background:var(--brand-soft);border-color:rgba(77,107,254,.38)}
+.sess-top{display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:500;font-size:12.5px}
+.sess-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sess-acts{display:flex;gap:4px;opacity:.75}
+.sess-acts button{border:none;background:none;padding:2px 4px;cursor:pointer;font-size:11px;border-radius:4px}
+.sess-acts button:hover{background:var(--bg-hover)}
+.fts-box{max-height:190px;overflow-y:auto;border-bottom:1px solid var(--border);background:var(--bg-card);padding:6px;display:none;flex-direction:column;gap:5px}
+.fts-hit{padding:6px;border-radius:7px;border:1px solid var(--border);font-size:11.5px;cursor:pointer}
+.fts-hit mark{background:var(--brand-soft);color:var(--cyan);padding:0 2px;border-radius:3px}
+
+/* Center Chat Stream */
+.chat-scroll{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.empty-hero{margin:auto;max-width:520px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px;padding:20px 10px}
+.chips{display:flex;flex-wrap:wrap;justify-content:center;gap:7px}
+.chip{padding:7px 11px;border-radius:99px;border:1px solid var(--border);background:var(--bg-elev);font-size:12px;cursor:pointer}
+.chip:hover{border-color:var(--brand);background:var(--brand-soft)}
+
+.msg{max-width:860px;width:fit-content;padding:10px 13px;border-radius:12px;line-height:1.5;word-break:break-word}
+.msg.user{align-self:flex-end;max-width:86%;background:var(--brand);color:#fff}
+.msg.assistant{align-self:flex-start;width:100%;background:var(--bg-elev);border:1px solid var(--border)}
+.msg.tool{align-self:flex-start;width:100%;font-family:var(--mono);font-size:11.5px;background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--cyan)}
+.msg.reason{align-self:flex-start;width:100%;font-size:12px;color:var(--txt-2);background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--amber)}
+.md-code{position:relative;margin:7px 0;background:#090c12;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.md-code-hdr{display:flex;justify-content:space-between;align-items:center;padding:4px 9px;background:rgba(255,255,255,.04);font-size:10.5px;font-family:var(--mono);color:#94a3b8}
+.md-code pre{margin:0;padding:9px;overflow:auto;font-family:var(--mono);font-size:11.5px;max-height:290px;white-space:pre-wrap}
+
+.composer-wrap{border-top:1px solid var(--border);background:var(--bg-elev);padding:9px 12px calc(9px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:7px;position:relative}
+.slash-pop{position:absolute;bottom:100%;left:12px;right:12px;max-width:440px;background:var(--bg-card);border:1px solid var(--border);border-radius:10px;box-shadow:0 -8px 24px rgba(0,0,0,.35);display:none;flex-direction:column;overflow:hidden;z-index:25}
+.slash-item{padding:7px 11px;display:flex;justify-content:space-between;font-size:12px;cursor:pointer;border-bottom:1px solid var(--border)}
+.slash-item:hover{background:var(--brand-soft)}
+.att-strip{display:flex;gap:6px;flex-wrap:wrap}
+.att-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:8px;background:var(--bg-card);border:1px solid var(--border);font-size:11px}
+.att-pill img{width:24px;height:24px;border-radius:4px;object-fit:cover}
+.comp-row{display:flex;gap:7px;align-items:flex-end}
+textarea,input[type=text],input[type=password],select{background:var(--bg-card);border:1px solid var(--border);border-radius:9px;padding:8px 10px;font-size:13px;outline:none;width:100%}
+textarea{resize:none;min-height:42px;max-height:130px;line-height:1.4}
+textarea:focus,input:focus,select:focus{border-color:var(--brand)}
+.comp-meta{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--txt-3)}
+
+/* Right Workbench Tabs */
+.wb-tabs{display:flex;overflow-x:auto;border-bottom:1px solid var(--border);padding:4px 6px;gap:4px;scrollbar-width:none}
+.wb-tabs::-webkit-scrollbar{display:none}
+.wb-tab{border:1px solid transparent;background:none;padding:6px 9px;border-radius:7px;font-size:11.5px;font-weight:500;color:var(--txt-3);cursor:pointer;white-space:nowrap}
+.wb-tab.active{background:var(--brand-soft);color:var(--txt-1);border-color:rgba(77,107,254,.35)}
+.wb-body{flex:1;min-height:0;overflow-y:auto;padding:10px;display:none;flex-direction:column;gap:9px}
+.wb-body.active{display:flex}
+.panel-card{background:var(--bg-card);border:1px solid var(--border);border-radius:11px;padding:10px;display:flex;flex-direction:column;gap:7px}
+.panel-hdr{display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:12px;color:var(--cyan)}
+.file-row{display:flex;justify-content:space-between;align-items:center;padding:5px 7px;border-radius:6px;cursor:pointer;font-size:12px;font-family:var(--mono)}
+.file-row:hover{background:var(--bg-hover)}
+.pty-screen{background:#070a0f;color:#d6deeb;font-family:var(--mono);font-size:11.5px;line-height:1.35;border:1px solid var(--border);border-radius:9px;padding:9px;height:280px;overflow-y:auto;white-space:pre-wrap;word-break:break-all}
+.softkeys{display:flex;flex-wrap:wrap;gap:4px}
+.softkeys button{padding:4px 8px;font-size:11px;font-family:var(--mono);border-radius:6px;border:1px solid var(--border);background:var(--bg-card);cursor:pointer}
+.model-list{max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.model-opt{padding:7px 9px;border-radius:8px;border:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px}
+.model-opt.active{border-color:var(--brand);background:var(--brand-soft)}
+.step-row{display:flex;justify-content:space-between;align-items:center;padding:6px 8px;border-radius:7px;background:var(--bg-elev);border:1px solid var(--border);font-size:11.5px;gap:6px}
+.stat-kv{display:flex;justify-content:space-between;font-size:11.5px;padding:3px 0;border-bottom:1px solid var(--border)}
 </style>
 </head>
-<body>
-<div class="app">
-  <header class="hdr">
-    <div class="brand">
-      <span>⚡ DSH Hybrid</span>
-      <span class="pill">0.2.3 · Rust+Zig+C++</span>
+<body data-ds-dark-theme="1">
+<div class="shell">
+  <header class="topbar">
+    <div class="tb-left">
+      <button class="icon-btn" id="toggleSideBtn" title="Sessions">☰</button>
+      <div class="brand">
+        <img src="/favicon-dark.svg" onerror="this.style.display='none'" alt="" />
+        <span>DeepSeek Harness</span>
+        <span class="badge hide-sm">0.2.3-alpha.3 · ARM64</span>
+      </div>
     </div>
-    <div style="display:flex;gap:6px;align-items:center">
-      <span id="hdrStat" class="pill ok">Native</span>
-      <button id="openBrowserBtn" style="padding:4px 8px;font-size:11px">Browser ↗</button>
+    <div class="tb-right">
+      <span class="badge brand" id="topModelPill" onclick="openWorkbench('models')">loading...</span>
+      <span class="badge ok hide-sm" id="topCowBadge">CoW 0</span>
+      <button class="icon-btn" id="themeBtn" title="Toggle Dark/Light Theme">◐</button>
+      <button class="icon-btn" id="toggleWbBtn">Workbench ⧉</button>
+      <button class="icon-btn hide-sm" id="browserBtn">↗</button>
     </div>
   </header>
 
-  <main class="main">
-    <!-- TAB 1: AGENT & MULTIMODAL UPLOADS -->
-    <section id="pane-chat" class="pane active">
-      <div class="chat-log" id="chatLog">
-        <div class="card">
-          <div class="ctitle">DSH 0.2.3-alpha.3 Native ARM64 Harness <span class="pill" id="worldTag">World w_0</span></div>
-          <div style="font-size:12px;color:var(--t2);line-height:1.45">
-            Running 100% natively in Rust + Zig SIMD/TLS/WASM + C++20 CoW VFS (zero Node, zero proot).<br>
-            Supports <b>DeepSeek V4.1-Flash / V4-Pro</b>, <b>File &amp; Image Uploads</b>, <b>4-Way CoW Speculative Branching</b>, <b>Time-Travel Replay</b>, and <b>Trace-to-WASM JIT</b>.
+  <div class="workspace">
+    <!-- Left Sidebar: Sessions + SQLite FTS5 Search -->
+    <aside class="sidebar collapsed" id="sidebar">
+      <div class="side-hdr">
+        <button class="icon-btn pri" style="width:100%;justify-content:center" id="newSessBtn">+ New Session</button>
+        <input type="text" id="ftsSearchIn" placeholder="SQLite FTS5 search transcripts..." />
+        <div class="filter-row">
+          <button class="filter-pill active" data-f="active">Active</button>
+          <button class="filter-pill" data-f="pinned">Pinned</button>
+          <button class="filter-pill" data-f="archived">Archived</button>
+        </div>
+      </div>
+      <div class="fts-box" id="ftsResults"></div>
+      <div class="sess-list" id="sessList"></div>
+      <div style="padding:8px;border-top:1px solid var(--border);display:flex;gap:5px">
+        <button class="icon-btn" style="flex:1;justify-content:center;font-size:11px" onclick="exportSession('md')">Export MD</button>
+        <button class="icon-btn" style="flex:1;justify-content:center;font-size:11px" onclick="exportSession('json')">JSONL</button>
+      </div>
+    </aside>
+
+    <!-- Center: Streaming Chat & Multimodal Composer -->
+    <section class="center" id="dropZone">
+      <div class="chat-scroll" id="chatLog">
+        <div class="empty-hero" id="emptyHero">
+          <div style="font-size:18px;font-weight:600">DSH Hybrid 0.2.3 · Native ARM64 Workstation</div>
+          <div style="font-size:12.5px;color:var(--txt-2)">Pure Zig NEON + C11/C++20 CoW + Rust HTTP/WS + Bash 5.3 + Git 2.56 + Ripgrep + QuickJS-NG ES2023 + SQLite FTS5. Zero proot, zero Node.js overhead.</div>
+          <div class="chips">
+            <button class="chip" onclick="quickPrompt('/demo uname -a && bash --version | head -n1 && git --version && rg --version | head -n1')">Check Native Toolchain</button>
+            <button class="chip" onclick="quickPrompt('Inspect this workspace with project_recon')">Workspace Recon</button>
+            <button class="chip" onclick="quickPrompt('/ptc dsh.ls(\'.\')')">Run QuickJS PTC Script</button>
+            <button class="chip" onclick="quickPrompt('Run 4-way cow_speculate demo test')">4-Way CoW Speculate</button>
+            <button class="chip" onclick="openWorkbench('models')">Switch OpenCode / DeepSeek Model</button>
           </div>
-          <div class="grid2">
-            <button class="qbtn" data-p="Run project_recon and inspect workspace">/demo Recon</button>
-            <button class="qbtn" data-p="/demo uname -a && id && free -m">/demo Kernel Bench</button>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="slash-pop" id="slashPop">
+          <div class="slash-item" onclick="applySlash('/demo ')"><span><b>/demo</b> &lt;shell cmd&gt;</span><span>0 tokens native bash</span></div>
+          <div class="slash-item" onclick="applySlash('/ptc ')"><span><b>/ptc</b> &lt;js&gt;</span><span>QuickJS-NG ES2023 PTC</span></div>
+          <div class="slash-item" onclick="openWorkbench('cow');hideSlash()"><span><b>/cow</b></span><span>Open Transactional Reality</span></div>
+          <div class="slash-item" onclick="openWorkbench('pty');hideSlash()"><span><b>/term</b></span><span>Open Bash 5.3 PTY</span></div>
+          <div class="slash-item" onclick="openWorkbench('models');hideSlash()"><span><b>/model</b></span><span>OpenCode / DeepSeek Catalog</span></div>
+        </div>
+        <div class="att-strip" id="attStrip"></div>
+        <input type="file" id="fileInput" multiple style="display:none" />
+        <div class="comp-row">
+          <button class="icon-btn" id="attachBtn" title="Upload files or images" style="height:42px">📎</button>
+          <textarea id="promptIn" placeholder="Ask DSH or type / for quick tools, paste images, or attach files..."></textarea>
+          <button class="icon-btn warn" id="stopBtn" style="height:42px;display:none">■</button>
+          <button class="icon-btn pri" id="sendBtn" style="height:42px;padding:0 14px">↑</button>
+        </div>
+        <div class="comp-meta">
+          <span id="compStatus">Ready · Native CoW + JIT armed</span>
+          <span id="compEffort" style="cursor:pointer" onclick="openWorkbench('models')">Configure Provider &amp; Keys ⚙</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Workbench Studio -->
+    <aside class="workbench collapsed" id="workbench">
+      <div class="wb-tabs">
+        <button class="wb-tab active" data-tab="files">Files</button>
+        <button class="wb-tab" data-tab="git">Git</button>
+        <button class="wb-tab" data-tab="pty">Terminal</button>
+        <button class="wb-tab" data-tab="ptc">PTC JS</button>
+        <button class="wb-tab" data-tab="cow">CoW</button>
+        <button class="wb-tab" data-tab="jit">WASM JIT</button>
+        <button class="wb-tab" data-tab="models">Models</button>
+        <button class="wb-tab" data-tab="stats">Goals &amp; Sys</button>
+      </div>
+
+      <!-- 1. Files Explorer & Editor -->
+      <div class="wb-body active" id="tab-files">
+        <div class="panel-card">
+          <div class="panel-hdr">
+            <span>Workspace Explorer</span>
+            <div style="display:flex;gap:4px">
+              <button class="icon-btn" style="padding:2px 7px;font-size:11px" onclick="loadFiles('..')">Up</button>
+              <button class="icon-btn" style="padding:2px 7px;font-size:11px" onclick="loadFiles(curDir)">↻</button>
+            </div>
+          </div>
+          <div style="font-family:var(--mono);font-size:11px;color:var(--txt-3)" id="filesPwd">.</div>
+          <div id="filesList" style="max-height:220px;overflow-y:auto"></div>
+        </div>
+        <div class="panel-card" style="flex:1;min-height:210px">
+          <div class="panel-hdr">
+            <span id="editorPath">Select a file</span>
+            <button class="icon-btn ok" style="padding:3px 9px;font-size:11px" id="saveFileBtn">Save</button>
+          </div>
+          <textarea id="fileEditor" style="flex:1;min-height:170px;font-family:var(--mono);font-size:11.5px;white-space:pre;overflow:auto"></textarea>
+        </div>
+      </div>
+
+      <!-- 2. Git Control -->
+      <div class="wb-body" id="tab-git">
+        <div class="panel-card">
+          <div class="panel-hdr">
+            <span>Git Repository (<span id="gitBranch">—</span>)</span>
+            <button class="icon-btn" style="padding:3px 8px;font-size:11px" onclick="refreshGit()">↻ Refresh</button>
+          </div>
+          <pre id="gitStatusOut" style="font-family:var(--mono);font-size:11px;background:#070a0f;color:#e2e8f0;padding:8px;border-radius:8px;max-height:160px;overflow:auto;margin:0"></pre>
+        </div>
+        <div class="panel-card">
+          <div class="panel-hdr"><span>Working Diff</span></div>
+          <pre id="gitDiffOut" style="font-family:var(--mono);font-size:11px;background:#070a0f;color:#93c5fd;padding:8px;border-radius:8px;max-height:200px;overflow:auto;margin:0"></pre>
+        </div>
+        <div class="panel-card">
+          <div class="panel-hdr"><span>Recent Commits</span></div>
+          <pre id="gitLogOut" style="font-family:var(--mono);font-size:11px;background:#070a0f;color:#cbd5e1;padding:8px;border-radius:8px;max-height:140px;overflow:auto;margin:0"></pre>
+        </div>
+      </div>
+
+      <!-- 3. Native Interactive forkpty() Bash 5.3 Terminal -->
+      <div class="wb-body" id="tab-pty">
+        <div class="panel-card">
+          <div class="panel-hdr">
+            <span>Bash 5.3 Native PTY (<span id="ptyStat">Disconnected</span>)</span>
+            <div style="display:flex;gap:4px">
+              <button class="icon-btn ok" style="padding:3px 8px;font-size:11px" onclick="connectPty(true)">Connect</button>
+              <button class="icon-btn" style="padding:3px 8px;font-size:11px" onclick="document.getElementById('ptyScreen').textContent=''">Clear</button>
+            </div>
+          </div>
+          <div class="pty-screen" id="ptyScreen" tabindex="0"></div>
+          <div class="softkeys">
+            <button onclick="sendPtyRaw('\x03')">Ctrl+C</button>
+            <button onclick="sendPtyRaw('\t')">Tab</button>
+            <button onclick="sendPtyRaw('\x1b[A')">↑</button>
+            <button onclick="sendPtyRaw('\x1b[B')">↓</button>
+            <button onclick="sendPtyLine('ls -la')">ls -la</button>
+            <button onclick="sendPtyLine('git status -sb')">git</button>
+            <button onclick="sendPtyLine('qjs -v; rg --version | head -n1')">tools</button>
+          </div>
+          <div style="display:flex;gap:6px">
+            <input type="text" id="ptyCmdIn" placeholder="Type command and press Enter..." style="font-family:var(--mono);font-size:12px" />
+            <button class="icon-btn pri" onclick="submitPtyLine()">Run</button>
           </div>
         </div>
       </div>
-      <div class="att-bar" id="attBar"></div>
-      <div class="composer">
-        <div class="row">
-          <input type="file" id="fileInput" multiple style="display:none" />
-          <button id="attachBtn" title="Upload files or images (multipart/octet-stream)">📎 Upload</button>
-          <textarea id="promptBox" placeholder="Ask DeepSeek Harness 0.2.3 (or /demo cmd)... Drop files or paste images here"></textarea>
-          <button id="sendBtn" class="pri">Send</button>
-          <button id="stopBtn" style="display:none" class="warn">Stop</button>
-        </div>
-      </div>
-    </section>
 
-    <!-- TAB 2: EVERY STEP IS A COPY-ON-WRITE WORLD -->
-    <section id="pane-cow" class="pane">
-      <div class="card">
-        <div class="ctitle">Transactional Reality (CoW Micro-Snapshots) <button id="cowRefreshBtn">Refresh</button></div>
-        <div class="row">
-          <button id="cowSnapBtn" class="pri">+ Snapshot World</button>
-          <label style="display:flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap">
-            <input type="checkbox" id="proxy2pcChk" style="width:auto" /> 2PC API Staging Proxy
-          </label>
+      <!-- 4. QuickJS-NG ES2023 Programmatic Tool Calling REPL -->
+      <div class="wb-body" id="tab-ptc">
+        <div class="panel-card">
+          <div class="panel-hdr">
+            <span>QuickJS-NG ES2023 PTC Sandbox</span>
+            <button class="icon-btn pri" style="padding:4px 10px;font-size:11px" onclick="runPtc()">Execute JS</button>
+          </div>
+          <div style="font-size:11px;color:var(--txt-3)">Globals: <code>dsh.read</code>, <code>dsh.write</code>, <code>dsh.ls</code>, <code>dsh.grep</code>, <code>dsh.bash</code>, <code>dsh.readJson</code>, <code>console.log</code></div>
+          <textarea id="ptcCode" style="min-height:150px;font-family:var(--mono);font-size:11.5px">const entries = dsh.ls('.');
+console.log('Workspace entries:', entries.length);
+const ver = dsh.bash('git --version');
+({ files: entries.slice(0, 8), git: ver.output.trim() });</textarea>
+          <pre id="ptcOut" style="font-family:var(--mono);font-size:11px;background:#070a0f;color:#6ee7b7;padding:8px;border-radius:8px;max-height:220px;overflow:auto;margin:0"></pre>
         </div>
-        <div id="cowTimeline" style="display:flex;flex-direction:column;gap:6px"></div>
       </div>
 
-      <div class="card">
-        <div class="ctitle">4-Way Speculative Parallel Branching</div>
-        <input id="b0" value="echo 'strategy 0: fast cache' > strategy.out && false" />
-        <input id="b1" value="echo 'strategy 1: verified native fix' > strategy.out && true" />
-        <input id="b2" value="echo 'strategy 2: slow fallback' > strategy.out && false" />
-        <input id="b3" value="echo 'strategy 3: stub' > strategy.out && false" />
-        <input id="bVerify" value="grep -q 'verified native fix' strategy.out" placeholder="Verify test command..." />
-        <button id="specRunBtn" class="ok">Fork 4 Worlds → Run & Verify Concurrently → Commit Winner</button>
-        <pre id="specOut">Ready to fork 4 isolated CoW worlds.</pre>
+      <!-- 5. Transactional Reality Copy-on-Write Studio -->
+      <div class="wb-body" id="tab-cow">
+        <div class="panel-card">
+          <div class="panel-hdr">
+            <span>Transactional Reality (CoW + SQLite)</span>
+            <div style="display:flex;gap:4px">
+              <button class="icon-btn" style="padding:3px 7px;font-size:11px" onclick="snapCow()">+ Snapshot</button>
+              <button class="icon-btn ok" style="padding:3px 7px;font-size:11px" id="proxyBtn" onclick="toggleProxy()">2PC Proxy: OFF</button>
+            </div>
+          </div>
+          <div id="cowTimeline" style="display:flex;flex-direction:column;gap:5px"></div>
+          <pre id="cowOut" style="font-family:var(--mono);font-size:11px;background:#070a0f;color:#cbd5e1;padding:8px;border-radius:8px;max-height:130px;overflow:auto;margin:0;display:none"></pre>
+        </div>
+        <div class="panel-card">
+          <div class="panel-hdr"><span>4-Way Parallel Speculation</span><button class="icon-btn pri" style="padding:3px 8px;font-size:11px" onclick="runSpeculate()">Fork 4</button></div>
+          <input type="text" id="sb1" value="echo 'strategy_A' > spec.txt && false" style="font-family:var(--mono);font-size:11px" />
+          <input type="text" id="sb2" value="echo 'strategy_B' > spec.txt && true" style="font-family:var(--mono);font-size:11px" />
+          <input type="text" id="sb3" value="echo 'strategy_C' > spec.txt && false" style="font-family:var(--mono);font-size:11px" />
+          <input type="text" id="sb4" value="echo 'strategy_D' > spec.txt && false" style="font-family:var(--mono);font-size:11px" />
+          <input type="text" id="sbVerify" value="grep -q 'strategy_B' spec.txt" style="font-family:var(--mono);font-size:11px" />
+          <pre id="specOut" style="font-family:var(--mono);font-size:11px;background:#070a0f;color:#6ee7b7;padding:8px;border-radius:8px;max-height:140px;overflow:auto;margin:0;display:none"></pre>
+        </div>
+        <div class="panel-card">
+          <div class="panel-hdr"><span>2PC Outbox (<span id="outboxCnt">0</span>)</span><button class="icon-btn warn" style="padding:3px 8px;font-size:11px" onclick="flushOutbox()">Flush Staged</button></div>
+          <div id="outboxList" style="font-size:11px;color:var(--txt-2)">No staged HTTP mutations.</div>
+        </div>
       </div>
 
-      <div class="card">
-        <div class="ctitle">Time-Travel Debugger & 2PC Outbox</div>
-        <div class="grid2">
-          <input id="ttStep" type="number" min="0" value="0" placeholder="Step index" />
-          <button id="ttDiffBtn">Diff Step</button>
+      <!-- 6. Trace-to-WASM JIT -->
+      <div class="wb-body" id="tab-jit">
+        <div class="panel-card">
+          <div class="panel-hdr"><span>Trace-to-WASM JIT Compiler</span><button class="icon-btn pri" style="padding:3px 8px;font-size:11px" onclick="compileSampleWasm()">+ Compile Sample</button></div>
+          <div id="jitList" style="display:flex;flex-direction:column;gap:6px"></div>
         </div>
-        <input id="ttPatch" placeholder="Optional edited tool output..." />
-        <input id="ttHint" placeholder="Optional injected hint for replay..." />
-        <button id="ttRestoreBtn" class="warn">⏮ Time-Travel Restore & Inject Hint</button>
-        <pre id="ttOut">Select a step above.</pre>
+        <div class="panel-card">
+          <div class="panel-hdr"><span>Profiler Candidates</span></div>
+          <div id="jitCand" style="font-size:11.5px;color:var(--txt-2)">Repeating multi-step tool sequences crystallize automatically into .wasm bytecode.</div>
+        </div>
       </div>
-    </section>
 
-    <!-- TAB 3: INTELLIGENCE COMPILES DOWN TO CODE (TRACE-TO-WASM JIT) -->
-    <section id="pane-jit" class="pane">
-      <div class="card">
-        <div class="ctitle">Trace-to-WASM JIT Compiler & VM <button id="jitRefreshBtn">Refresh</button></div>
-        <div class="grid2">
-          <button id="jitCompileSampleBtn" class="pri">Compile Demo Workflow → .wasm</button>
-          <button id="jitDeoptTestBtn" class="warn">Trigger DeoptGuard Check</button>
+      <!-- 7. Models & OpenCode Zen / Go / Free + DeepSeek Settings -->
+      <div class="wb-body" id="tab-models">
+        <div class="panel-card">
+          <div class="panel-hdr"><span>Provider &amp; Account</span></div>
+          <label style="font-size:11px;color:var(--txt-3)">Provider Preset</label>
+          <select id="cfgProv" onchange="onProviderPresetChange()"></select>
+          <label style="font-size:11px;color:var(--txt-3)">API Base URL</label>
+          <input type="text" id="cfgUrl" placeholder="https://opencode.ai/zen/v1" />
+          <label style="font-size:11px;color:var(--txt-3)">Protocol</label>
+          <select id="cfgProto">
+            <option value="auto">Auto (OpenCode Zen/Go per-model routing)</option>
+            <option value="openai">OpenAI Chat Completions (/chat/completions)</option>
+            <option value="anthropic">Anthropic Messages (/messages)</option>
+            <option value="responses">OpenAI Responses API (/responses)</option>
+          </select>
+          <label style="font-size:11px;color:var(--txt-3)">Selected Model ID</label>
+          <input type="text" id="cfgModel" placeholder="big-pickle" />
+          <label style="font-size:11px;color:var(--txt-3)">API Key (for your OpenCode Zen / Go / DeepSeek / OpenRouter account)</label>
+          <input type="password" id="cfgKey" placeholder="sk-... or leave empty for public free/local" />
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+            <div>
+              <label style="font-size:11px;color:var(--txt-3)">Thinking Effort</label>
+              <select id="cfgEffort"><option value="high">high</option><option value="low">low</option><option value="off">off</option></select>
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--txt-3)">Mode</label>
+              <select id="cfgDemo"><option value="false">Live API</option><option value="true">Offline Kernel Demo</option></select>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;margin-top:4px">
+            <button class="icon-btn pri" style="flex:1;justify-content:center" onclick="saveCfg()">Save Config</button>
+            <button class="icon-btn ok" style="flex:1;justify-content:center" onclick="startOAuth()">DeepSeek OAuth ↗</button>
+          </div>
+          <div id="cfgNote" style="font-size:11px;color:var(--green)"></div>
         </div>
-        <div id="jitRoutines" style="display:flex;flex-direction:column;gap:6px"></div>
-      </div>
-      <div class="card">
-        <div class="ctitle">Hot Traces & Deopt Anomaly Log</div>
-        <pre id="jitLog">Profiler waiting for recurring tool sequences...</pre>
-      </div>
-    </section>
 
-    <!-- TAB 4: WARM ARM64 SHELL & CONTROL -->
-    <section id="pane-shell" class="pane">
-      <div class="card">
-        <div class="ctitle">Native Persistent ARM64 Shell (&lt;0.6ms dispatch)</div>
-        <div class="row">
-          <input id="shCmd" value="uname -a && id && free -m" />
-          <button id="shRunBtn" class="pri">Run</button>
+        <div class="panel-card">
+          <div class="panel-hdr">
+            <span>Catalog (<span id="catSrc">presets</span>)</span>
+            <button class="icon-btn" style="padding:3px 8px;font-size:11px" onclick="refreshCatalogModels()">↻ Fetch Live Models</button>
+          </div>
+          <input type="text" id="modelFilter" placeholder="Filter OpenCode Zen / Go / DeepSeek models..." oninput="renderModelsList()" />
+          <div class="model-list" id="modelList"></div>
         </div>
-        <pre id="shOut">Ready.</pre>
       </div>
-      <div class="card" id="androidCtrlCard">
-        <div class="ctitle">Mobile Elevation &amp; Storage Bridge <button id="statsRefreshBtn">Refresh Stats</button></div>
-        <div class="grid2" id="androidHostBtns" style="display:none">
-          <button class="pri" onclick="window.DSH&&DSH.requestShizukuPermission()">Grant Shizuku/Stellar</button>
-          <button onclick="window.DSH&&DSH.bootstrapAdbLoopback()">Enable ADB :5555</button>
-          <button onclick="window.DSH&&DSH.openAllFilesSettings()">All-Files Access</button>
-          <button onclick="window.DSH&&DSH.pickSafFolder()">Grant SAF Folder</button>
-        </div>
-        <div id="mobStats"></div>
-        <pre id="perfOut"></pre>
-      </div>
-    </section>
 
-    <!-- TAB 5: AUTH (DEEPSEEK ACCOUNT / API) & CONFIG -->
-    <section id="pane-cfg" class="pane">
-      <div class="card">
-        <div class="ctitle">DeepSeek Account OAuth PKCE &amp; Models (0.2.3-alpha.3)</div>
-        <div class="row">
-          <button id="dsLoginBtn" class="pri">Sign in with DeepSeek Account</button>
-          <span id="acctBadge" class="pill">Not signed in</span>
+      <!-- 8. Goals, Todos & Mobile Hardware Telemetry -->
+      <div class="wb-body" id="tab-stats">
+        <div class="panel-card">
+          <div class="panel-hdr"><span>Todos</span><button class="icon-btn" style="padding:2px 7px;font-size:11px" onclick="addTodo()">+ Add</button></div>
+          <div id="todosList" style="display:flex;flex-direction:column;gap:4px"></div>
         </div>
-        <div class="grid2">
-          <button class="preset" data-prov="deepseek-api" data-proto="anthropic" data-url="https://api.deepseek.com/anthropic" data-model="deepseek-flash">V4.1-Flash (1M)</button>
-          <button class="preset" data-prov="deepseek-api" data-proto="anthropic" data-url="https://api.deepseek.com/anthropic" data-model="deepseek-v4-pro">V4-Pro (1M)</button>
-          <button class="preset" data-prov="openai-compat" data-proto="openai" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek Chat OAI</button>
-          <button class="preset" data-prov="openai-compat" data-proto="openai" data-url="https://openrouter.ai/api/v1" data-model="deepseek/deepseek-chat">OpenRouter</button>
+        <div class="panel-card">
+          <div class="panel-hdr"><span>ARM64 Native Workstation &amp; Telemetry</span><button class="icon-btn" style="padding:2px 7px;font-size:11px" onclick="loadStats()">↻</button></div>
+          <div id="statsBody"></div>
         </div>
-        <input id="cfgUrl" placeholder="Base URL (e.g. https://api.deepseek.com/anthropic)" />
-        <input id="cfgModel" placeholder="Model ID (e.g. deepseek-flash)" />
-        <input id="cfgKey" type="password" placeholder="API Key (sk-...)" />
-        <label style="display:flex;align-items:center;gap:6px;font-size:12px">
-          <input type="checkbox" id="cfgDemo" style="width:auto" /> Offline Demo Mode (0 network tokens)
-        </label>
-        <button id="cfgSaveBtn" class="ok">Save Config</button>
       </div>
-    </section>
-  </main>
-
-  <nav class="dock">
-    <button class="active" data-tab="chat">💬 Agent</button>
-    <button data-tab="cow">⏱ CoW Worlds</button>
-    <button data-tab="jit">⚙ WASM JIT</button>
-    <button data-tab="shell">⌨ Shell</button>
-    <button data-tab="cfg">🔑 Config</button>
-  </nav>
+    </aside>
+  </div>
 </div>
+
 <script>
 const $=id=>document.getElementById(id);
-let curSession='default', pendingAtts=[], activeAssistant=null, activeReason=null;
+let curSession='', allSessions=[], sessFilter='active';
+let pendingAtts=[], providerPresets=[], catalogModels=[], curModelsCfg={};
+let curDir='.', curFilePath='';
+let ptyWs=null, sse=null;
+let activeStreamEl=null, activeStreamRaw='', activeReasonEl=null, activeReasonRaw='';
 
-document.querySelectorAll('.dock button').forEach(b=>b.onclick=()=>{
-  document.querySelectorAll('.dock button').forEach(x=>x.classList.remove('active'));
-  document.querySelectorAll('.pane').forEach(x=>x.classList.remove('active'));
-  b.classList.add('active'); $('pane-'+b.dataset.tab).classList.add('active');
-  if(b.dataset.tab==='cow') refreshCow();
-  if(b.dataset.tab==='jit') refreshJit();
-  if(b.dataset.tab==='shell') refreshStats();
-  if(b.dataset.tab==='cfg') loadConfig();
+const api=(p,o)=>fetch(p,o).then(r=>r.json());
+
+// Theme Toggle
+$('themeBtn').onclick=()=>{
+  const b=document.body;
+  if(b.hasAttribute('data-ds-dark-theme')) b.removeAttribute('data-ds-dark-theme');
+  else b.setAttribute('data-ds-dark-theme','1');
+};
+$('toggleSideBtn').onclick=()=>$('sidebar').classList.toggle('collapsed');
+$('toggleWbBtn').onclick=()=>$('workbench').classList.toggle('collapsed');
+$('browserBtn').onclick=()=>{
+  const u=location.href;
+  if(window.DSH_HOST&&DSH_HOST.openInBrowser) DSH_HOST.openInBrowser(u);
+  else window.open(u,'_blank');
+};
+
+function openWorkbench(tab){
+  $('workbench').classList.remove('collapsed');
+  document.querySelectorAll('.wb-tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
+  document.querySelectorAll('.wb-body').forEach(p=>p.classList.toggle('active',p.id==='tab-'+tab));
+  if(tab==='files') loadFiles(curDir);
+  if(tab==='git') refreshGit();
+  if(tab==='pty') connectPty(false);
+  if(tab==='cow') loadCow();
+  if(tab==='jit') loadJit();
+  if(tab==='stats') loadStats();
+}
+document.querySelectorAll('.wb-tab').forEach(btn=>{
+  btn.onclick=()=>openWorkbench(btn.dataset.tab);
 });
 
-async function api(path, opts={}){
-  const r = await fetch(path, opts);
-  return r.json();
+// Simple Safe Markdown + Code Block Renderer
+function escHtml(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function renderMarkdown(txt){
+  const parts=String(txt||'').split(/```([\w-]*)\n([\s\S]*?)```/g);
+  let out='';
+  for(let i=0;i<parts.length;i+=3){
+    let plain=escHtml(parts[i]||'')
+      .replace(/`([^`]+)`/g,'<code style="background:rgba(127,127,127,.18);padding:1px 4px;border-radius:4px;font-family:var(--mono);font-size:12px">$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>')
+      .replace(/\n/g,'<br/>');
+    out+=plain;
+    if(i+2<parts.length){
+      const lang=parts[i+1]||'text', code=parts[i+2]||'';
+      const cid='cb_'+Math.random().toString(36).slice(2,8);
+      out+=`<div class="md-code"><div class="md-code-hdr"><span>${escHtml(lang)}</span><button class="icon-btn" style="padding:1px 6px;font-size:10px" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('${cid}').textContent)">Copy</button></div><pre id="${cid}">${escHtml(code)}</pre></div>`;
+    }
+  }
+  return out;
 }
 
-function addMsg(role, text){
-  const d=document.createElement('div');
-  d.className='msg '+role;
-  d.textContent=text;
-  $('chatLog').appendChild(d);
+function appendMsg(role,text,toolName){
+  $('emptyHero').style.display='none';
+  const el=document.createElement('div');
+  if(role==='user'){ el.className='msg user'; el.textContent=text; }
+  else if(role==='reason'){ el.className='msg reason'; el.textContent='Thinking: '+text; }
+  else if(role==='tool'){
+    el.className='msg tool';
+    el.innerHTML=`<div style="font-weight:600;margin-bottom:3px">⚡ ${escHtml(toolName||'tool')}</div><pre style="margin:0;white-space:pre-wrap;max-height:180px;overflow:auto">${escHtml(text)}</pre>`;
+  } else {
+    el.className='msg assistant';
+    el.innerHTML=renderMarkdown(text);
+  }
+  $('chatLog').appendChild(el);
   $('chatLog').scrollTop=$('chatLog').scrollHeight;
-  return d;
+  return el;
 }
 
-// SSE Live Stream
-const es=new EventSource('/api/events');
-es.addEventListener('stream_token',e=>{
-  if(!activeAssistant){ activeAssistant=addMsg('assistant',''); }
-  activeAssistant.textContent += JSON.parse(e.data);
-  $('chatLog').scrollTop=$('chatLog').scrollHeight;
+// Sessions & SQLite 3.54 FTS5 Search
+async function loadSessions(){
+  const d=await api('/api/sessions');
+  curSession=d.active_session_id||'';
+  allSessions=d.sessions||[];
+  renderSessionsList();
+  renderActiveSessionMessages();
+}
+function renderSessionsList(){
+  const list=$('sessList'); list.innerHTML='';
+  const filtered=allSessions.filter(s=>{
+    if(sessFilter==='pinned') return s.pinned && !s.archived;
+    if(sessFilter==='archived') return s.archived;
+    return !s.archived;
+  }).sort((a,b)=>(b.pinned-a.pinned)||((b.updated_ms||0)-(a.updated_ms||0)));
+  for(const s of filtered){
+    const row=document.createElement('div');
+    row.className='sess-item'+(s.id===curSession?' active':'');
+    row.innerHTML=`<div class="sess-top"><span class="sess-title">${s.pinned?'★ ':''}${escHtml(s.title||'Session')}</span><span style="font-size:10px;color:var(--txt-3)">${(s.messages||[]).length}m</span></div>
+      <div class="sess-acts" onclick="event.stopPropagation()">
+        <button onclick="sessAction('${s.id}','pin')">★</button>
+        <button onclick="renameSess('${s.id}')">✎</button>
+        <button onclick="sessAction('${s.id}','archive')">📦</button>
+        <button onclick="sessAction('${s.id}','delete')">🗑</button>
+      </div>`;
+    row.onclick=async()=>{ await sessAction(s.id,'switch'); if(window.innerWidth<960) $('sidebar').classList.add('collapsed'); };
+    list.appendChild(row);
+  }
+}
+function renderActiveSessionMessages(){
+  const log=$('chatLog');
+  log.querySelectorAll('.msg').forEach(n=>n.remove());
+  const sess=allSessions.find(s=>s.id===curSession);
+  const msgs=(sess&&sess.messages)||[];
+  $('emptyHero').style.display=msgs.length?'none':'flex';
+  for(const m of msgs){
+    if(m.reasoning) appendMsg('reason',m.reasoning);
+    if(m.role==='tool') appendMsg('tool',m.content,m.tool_name);
+    else appendMsg(m.role,m.content);
+  }
+}
+async function sessAction(id,action,title){
+  await api('/api/sessions/action',{method:'POST',body:JSON.stringify({session_id:id,action,title})});
+  await loadSessions();
+}
+function renameSess(id){
+  const t=prompt('Rename session:');
+  if(t&&t.trim()) sessAction(id,'rename',t.trim());
+}
+$('newSessBtn').onclick=async()=>{
+  await api('/api/sessions',{method:'POST',body:JSON.stringify({title:'New Session'})});
+  await loadSessions();
+};
+document.querySelectorAll('.filter-pill').forEach(b=>{
+  b.onclick=()=>{
+    sessFilter=b.dataset.f;
+    document.querySelectorAll('.filter-pill').forEach(x=>x.classList.toggle('active',x===b));
+    renderSessionsList();
+  };
 });
-es.addEventListener('reasoning_token',e=>{
-  if(!activeReason){ activeReason=addMsg('reason','Thinking: '); }
-  activeReason.textContent += JSON.parse(e.data);
-});
-es.addEventListener('tool_start',e=>{
-  const d=JSON.parse(JSON.parse(e.data));
-  addMsg('tool','▶ Running '+d.name+'...');
-});
-es.addEventListener('tool_result',e=>{
-  const d=JSON.parse(JSON.parse(e.data));
-  addMsg('tool','✓ '+d.name+' (exit='+d.exit_code+')\n'+d.output);
-});
-es.addEventListener('cow_update',()=>refreshCow());
-es.addEventListener('jit_update',()=>refreshJit());
-es.addEventListener('error',e=>{
-  if(e.data) addMsg('tool','⚠ '+JSON.parse(e.data));
-});
-es.addEventListener('turn_complete',()=>{
-  activeAssistant=null; activeReason=null;
-  $('sendBtn').style.display='inline-block'; $('stopBtn').style.display='none';
-});
+function exportSession(fmt){
+  window.open('/api/sessions/export?session_id='+encodeURIComponent(curSession)+'&format='+fmt,'_blank');
+}
 
-// File Uploads (multipart/octet-stream + drag-drop + paste)
+let ftsTimer=null;
+$('ftsSearchIn').oninput=()=>{
+  clearTimeout(ftsTimer);
+  const q=$('ftsSearchIn').value.trim();
+  if(!q){ $('ftsResults').style.display='none'; return; }
+  ftsTimer=setTimeout(async()=>{
+    const r=await api('/api/sessions/search?q='+encodeURIComponent(q)+'&limit=12');
+    const box=$('ftsResults'); box.innerHTML=''; box.style.display='flex';
+    const hits=r.results||[];
+    if(!hits.length){ box.innerHTML='<div style="font-size:11px;color:var(--txt-3)">No FTS5 matches.</div>'; return; }
+    for(const h of hits){
+      const d=document.createElement('div'); d.className='fts-hit';
+      const sn=escHtml(h.snippet||'').replace(/&lt;&lt;(.*?)&gt;&gt;/g,'<mark>$1</mark>');
+      d.innerHTML=`<div style="font-weight:600;font-size:10.5px;color:var(--cyan)">${escHtml(h.session_id)} · ${escHtml(h.role)}</div><div>${sn}</div>`;
+      d.onclick=async()=>{ await sessAction(h.session_id,'switch'); box.style.display='none'; };
+      box.appendChild(d);
+    }
+  },180);
+};
+
+// Upload & Composer
+$('attachBtn').onclick=()=>$('fileInput').click();
+$('fileInput').onchange=async e=>{ await uploadFiles(e.target.files); e.target.value=''; };
+$('dropZone').ondragover=e=>e.preventDefault();
+$('dropZone').ondrop=e=>{ e.preventDefault(); if(e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); };
+$('promptIn').onpaste=e=>{
+  const files=[...(e.clipboardData?.items||[])].filter(i=>i.kind==='file').map(i=>i.getAsFile()).filter(Boolean);
+  if(files.length) uploadFiles(files);
+};
 async function uploadFiles(files){
   for(const f of files){
-    const buf = await f.arrayBuffer();
-    const q = new URLSearchParams({sessionId:curSession, name:f.name});
-    if(f.type && f.type.startsWith('image/')) q.set('mediaType', f.type);
-    const res = await fetch('/api/upload?'+q.toString(), {
-      method:'POST',
-      headers:{'Content-Type':'application/octet-stream'},
-      body:buf
-    }).then(r=>r.json());
-    if(res.ok && res.value){
-      pendingAtts.push(res.value);
-      renderAtts();
-    } else {
-      alert('Upload error: '+JSON.stringify(res));
-    }
+    const r=await fetch('/api/upload?name='+encodeURIComponent(f.name)+'&sessionId='+encodeURIComponent(curSession||'default'),{
+      method:'POST', headers:{'Content-Type':'application/octet-stream'}, body:f
+    }).then(x=>x.json());
+    if(r.ok && r.value){ pendingAtts.push(r.value); renderAtts(); }
   }
 }
 function renderAtts(){
-  $('attBar').innerHTML = pendingAtts.map((a,i)=>
-    `<span class="att-chip">${a.isImage?'🖼':'📄'} ${a.name} (${a.size}B${a.width?' '+a.width+'x'+a.height:''}) <b onclick="removeAtt(${i})" style="cursor:pointer">×</b></span>`
+  $('attStrip').innerHTML=pendingAtts.map((a,i)=>
+    `<span class="att-pill">${a.is_image?`<img src="/api/attachments/${a.id}" alt=""/>`:'📄'}<b>${escHtml(a.name)}</b> <span>(${Math.round(a.size/1024)}KB)</span> <span style="cursor:pointer" onclick="pendingAtts.splice(${i},1);renderAtts()">✕</span></span>`
   ).join('');
 }
-window.removeAtt=i=>{ pendingAtts.splice(i,1); renderAtts(); };
-$('attachBtn').onclick=()=>$('fileInput').click();
-$('fileInput').onchange=e=>{ uploadFiles(e.target.files); e.target.value=''; };
-document.addEventListener('dragover',e=>e.preventDefault());
-document.addEventListener('drop',e=>{ e.preventDefault(); if(e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
-$('promptBox').addEventListener('paste',e=>{
-  const files=[...(e.clipboardData?.items||[])].filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter(Boolean);
-  if(files.length) uploadFiles(files);
-});
 
-async function sendPrompt(p){
-  const prompt = (p ?? $('promptBox').value).trim();
-  if(!prompt && pendingAtts.length===0) return;
-  if(!p) $('promptBox').value='';
-  addMsg('user', prompt + (pendingAtts.length? `\n[+${pendingAtts.length} attached files]` : ''));
-  const attIds = pendingAtts.map(a=>a.id);
-  pendingAtts=[]; renderAtts();
-  activeAssistant=null; activeReason=null;
-  $('sendBtn').style.display='none'; $('stopBtn').style.display='inline-block';
-  await api('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:curSession,prompt,attachments:attIds})});
-}
-$('sendBtn').onclick=()=>sendPrompt();
+function hideSlash(){ $('slashPop').style.display='none'; }
+function applySlash(prefix){ $('promptIn').value=prefix; $('promptIn').focus(); hideSlash(); }
+$('promptIn').oninput=()=>{
+  const v=$('promptIn').value;
+  $('slashPop').style.display=(v.startsWith('/')&&!v.includes(' '))?'flex':'none';
+};
+$('promptIn').onkeydown=e=>{
+  if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendChat(); }
+};
+$('sendBtn').onclick=sendChat;
 $('stopBtn').onclick=()=>api('/api/cancel',{method:'POST'});
-document.querySelectorAll('.qbtn').forEach(b=>b.onclick=()=>sendPrompt(b.dataset.p));
 
-// CoW Worlds
-async function refreshCow(){
-  const d = await api('/api/cow/worlds');
-  if(d.active_world_id) $('worldTag').textContent='World '+d.active_world_id;
-  $('proxy2pcChk').checked = !!d.staging_proxy_enabled;
-  $('cowTimeline').innerHTML = (d.timeline||[]).slice(-10).reverse().map(s=>`
-    <div class="card" style="padding:8px">
-      <div class="stat-row"><b>Step ${s.step_index}: ${s.label}</b><span class="pill">${s.world_id}</span></div>
-      <div style="font-size:11px;color:var(--t2)">Tool: ${s.tool_name} · ${s.user_hint?'Hint: '+s.user_hint:''}</div>
-      <div class="row">
-        <button onclick="$('ttStep').value=${s.step_index};$('ttDiffBtn').click()">Diff</button>
-        <button class="warn" onclick="$('ttStep').value=${s.step_index}">Select for Time-Travel</button>
-      </div>
-    </div>
-  `).join('') || '<div style="color:var(--t2)">No CoW snapshots yet.</div>';
-}
-$('cowRefreshBtn').onclick=refreshCow;
-$('cowSnapBtn').onclick=async()=>{ await api('/api/cow/begin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:'manual'})}); refreshCow(); };
-$('proxy2pcChk').onchange=async e=>{
-  await api('/api/cow/proxy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:e.target.checked})});
-};
-$('specRunBtn').onclick=async()=>{
-  $('specOut').textContent='Forking 4 CoW worlds concurrently...';
-  const r = await api('/api/cow/speculate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    branches:[$('b0').value,$('b1').value,$('b2').value,$('b3').value],
-    verify_cmd:$('bVerify').value
-  })});
-  $('specOut').textContent=JSON.stringify(r,null,2);
-  refreshCow();
-};
-$('ttDiffBtn').onclick=async()=>{
-  const r = await api('/api/cow/diff?step='+$('ttStep').value);
-  $('ttOut').textContent=JSON.stringify(r,null,2);
-};
-$('ttRestoreBtn').onclick=async()=>{
-  const r = await api('/api/cow/timetravel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    step_index:+$('ttStep').value, patched_output:$('ttPatch').value||null, hint:$('ttHint').value||null
-  })});
-  $('ttOut').textContent=JSON.stringify(r,null,2);
-  refreshCow();
-};
-
-// WASM JIT
-async function refreshJit(){
-  const d = await api('/api/jit/status');
-  $('jitRoutines').innerHTML = (d.routines||[]).map(r=>`
-    <div class="card" style="padding:8px">
-      <div class="stat-row"><b>${r.name} (${r.id})</b><span class="pill ok">${r.wasm_bytes}B .wasm</span></div>
-      <div style="font-size:11px;color:var(--t2)">Runs: ${r.runs} · Tokens saved: ${r.tokens_saved} · Avg: ${r.avg_us} µs · Deopts: ${r.deopt_count}</div>
-      <div class="row">
-        <button class="ok" onclick="runWasm('${r.id}')">▶ Execute (0 LLM Tokens)</button>
-        <a href="${r.download_url}" style="color:var(--cyan);font-size:12px">Download .wasm</a>
-      </div>
-    </div>
-  `).join('') || '<div style="color:var(--t2)">No compiled WASM routines yet. Click "Compile Demo Workflow" or run repeated tool sequences.</div>';
-  $('jitLog').textContent = JSON.stringify({hot_patterns:d.hot_patterns, deopt_log:d.deopt_log}, null, 2);
-}
-window.runWasm=async id=>{
-  const r = await api('/api/jit/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({routine_id:id})});
-  $('jitLog').textContent=JSON.stringify(r,null,2);
-  refreshJit();
-};
-$('jitRefreshBtn').onclick=refreshJit;
-$('jitCompileSampleBtn').onclick=async()=>{
-  await api('/api/jit/compile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    name:'env_audit_wasm',
-    steps:[
-      {tool:'bash',args_json:'{"command":"uname -m && nproc"}',assert_mode:0,assert_pat:'',bind_var:'arch'},
-      {tool:'bash',args_json:'{"command":"echo ARCH=$arch OK"}',assert_mode:1,assert_pat:'OK',bind_var:'summary'}
-    ]
-  })});
-  refreshJit();
-};
-$('jitDeoptTestBtn').onclick=async()=>{
-  const c = await api('/api/jit/compile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    name:'strict_schema_guard',
-    steps:[{tool:'bash',args_json:'{"command":"echo SCHEMA_DRIFT_ERROR"}',assert_mode:1,assert_pat:'EXPECTED_OK_TOKEN',bind_var:'out'}]
-  })});
-  if(c.id) await window.runWasm(c.id);
-};
-
-// Shell & Stats
-$('shRunBtn').onclick=async()=>{
-  const r = await api('/api/shell',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:$('shCmd').value})});
-  $('shOut').textContent = r.output || JSON.stringify(r);
-};
-async function refreshStats(){
-  const d = await api('/api/stats');
-  if(window.DSH){
-    $('androidHostBtns').style.display='grid';
-    try{ d.android_elevation = JSON.parse(window.DSH.getStatsSnapshot()).elevation; }catch{}
+function quickPrompt(txt){ $('promptIn').value=txt; sendChat(); }
+async function sendChat(){
+  const raw=$('promptIn').value.trim();
+  if(!raw && !pendingAtts.length) return;
+  if(raw.startsWith('/ptc ')){
+    openWorkbench('ptc');
+    $('ptcCode').value=raw.slice(5);
+    $('promptIn').value='';
+    return runPtc();
   }
-  $('perfOut').textContent = JSON.stringify(d, null, 2);
-  $('hdrStat').textContent = 'RSS '+(d.mobile?.rss_kb? Math.round(d.mobile.rss_kb/1024)+'MB':'Native');
+  const atts=pendingAtts.map(a=>a.id);
+  appendMsg('user',raw || '(attached files)');
+  $('promptIn').value=''; pendingAtts=[]; renderAtts(); hideSlash();
+  activeStreamEl=null; activeStreamRaw=''; activeReasonEl=null; activeReasonRaw='';
+  $('stopBtn').style.display='inline-flex'; $('compStatus').textContent='Streaming native ARM64 agent...';
+  await api('/api/chat',{method:'POST',body:JSON.stringify({session_id:curSession,prompt:raw,attachments:atts})});
 }
-$('statsRefreshBtn').onclick=refreshStats;
-$('openBrowserBtn').onclick=()=>{
-  if(window.DSH_HOST && window.DSH_HOST.openInBrowser) window.DSH_HOST.openInBrowser(location.href);
-  else window.open(location.href,'_blank');
+
+// Real-Time SSE Events
+function initEvents(){
+  if(sse) sse.close();
+  sse=new EventSource('/api/events');
+  sse.addEventListener('reasoning_token',e=>{
+    const t=JSON.parse(e.data); activeReasonRaw+=t;
+    if(!activeReasonEl) activeReasonEl=appendMsg('reason','');
+    activeReasonEl.textContent='Thinking: '+activeReasonRaw;
+    $('chatLog').scrollTop=$('chatLog').scrollHeight;
+  });
+  sse.addEventListener('stream_token',e=>{
+    const t=JSON.parse(e.data); activeStreamRaw+=t;
+    if(!activeStreamEl) activeStreamEl=appendMsg('assistant','');
+    activeStreamEl.innerHTML=renderMarkdown(activeStreamRaw);
+    $('chatLog').scrollTop=$('chatLog').scrollHeight;
+  });
+  sse.addEventListener('tool_start',e=>{
+    const d=JSON.parse(JSON.parse(e.data));
+    $('compStatus').textContent='Running tool: '+d.name+'...';
+    activeStreamEl=null; activeStreamRaw='';
+  });
+  sse.addEventListener('tool_result',e=>{
+    const d=JSON.parse(JSON.parse(e.data));
+    appendMsg('tool',`exit=${d.exit_code}\n${d.output}`,d.name);
+  });
+  sse.addEventListener('cow_update',()=>loadCow());
+  sse.addEventListener('jit_update',()=>loadJit());
+  sse.addEventListener('error',e=>appendMsg('tool',JSON.parse(e.data),'error'));
+  sse.addEventListener('turn_complete',()=>{
+    $('stopBtn').style.display='none'; $('compStatus').textContent='Ready · Native CoW + JIT armed';
+    loadCow(); loadJit();
+  });
+}
+
+// Files Explorer & Code Editor
+async function loadFiles(dir){
+  if(dir==='..'){
+    const parts=curDir.split('/').filter(Boolean); parts.pop();
+    dir=parts.length?parts.join('/'):'.';
+  }
+  const d=await api('/api/files/list?dir='+encodeURIComponent(dir));
+  curDir=d.rel||'.'; $('filesPwd').textContent=(d.workspace||'')+' / '+curDir;
+  const el=$('filesList'); el.innerHTML='';
+  for(const item of (d.entries||[])){
+    const row=document.createElement('div'); row.className='file-row';
+    row.innerHTML=`<span>${item.is_dir?'📁 ':'📄 '}${escHtml(item.name)}</span><span style="color:var(--txt-3);font-size:10px">${item.is_dir?'dir':(item.size+'B')}</span>`;
+    row.onclick=()=>item.is_dir?loadFiles(item.path):openFile(item.path);
+    el.appendChild(row);
+  }
+}
+async function openFile(rel){
+  const r=await api('/api/files/read?path='+encodeURIComponent(rel));
+  if(r.ok){ curFilePath=rel; $('editorPath').textContent=rel; $('fileEditor').value=r.content||''; }
+}
+$('saveFileBtn').onclick=async()=>{
+  if(!curFilePath) return;
+  const r=await api('/api/files/write',{method:'POST',body:JSON.stringify({path:curFilePath,content:$('fileEditor').value})});
+  alert(r.ok?`Saved ${r.bytes} bytes`:'Error: '+r.error);
 };
 
-// Config & DeepSeek OAuth
-async function loadConfig(){
-  const c = await api('/api/config');
-  $('cfgUrl').value=c.base_url||'';
-  $('cfgModel').value=c.model||'';
-  $('cfgKey').value=c.api_key||'';
-  $('cfgDemo').checked=!!c.demo_mode;
-  $('acctBadge').textContent = c.account_signed_in ? 'DeepSeek Account Signed In' : 'Not signed in';
-  $('acctBadge').className = 'pill ' + (c.account_signed_in ? 'ok' : '');
+// Git Status & Diff
+async function refreshGit(){
+  const [st,df]=await Promise.all([api('/api/git/status'),api('/api/git/diff')]);
+  $('gitBranch').textContent=st.branch||'detached';
+  $('gitStatusOut').textContent=st.status||'(clean or not a git repo)';
+  $('gitLogOut').textContent=st.log||'';
+  $('gitDiffOut').textContent=df.diff||'(no unstaged diff)';
 }
-document.querySelectorAll('.preset').forEach(b=>b.onclick=()=>{
-  $('cfgUrl').value=b.dataset.url; $('cfgModel').value=b.dataset.model;
-  $('cfgDemo').checked=false;
-  api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    provider:b.dataset.prov, protocol:b.dataset.proto, base_url:b.dataset.url, model:b.dataset.model, demo_mode:false
-  })}).then(loadConfig);
-});
-$('cfgSaveBtn').onclick=async()=>{
-  await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    base_url:$('cfgUrl').value, model:$('cfgModel').value, api_key:$('cfgKey').value, demo_mode:$('cfgDemo').checked
+
+// Native forkpty() Bash 5.3 Terminal WebSocket
+function stripAnsi(s){return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g,'').replace(/\x1b\][^\x07]*\x07/g,'');}
+function connectPty(force){
+  if(ptyWs && !force && ptyWs.readyState<=1) return;
+  if(ptyWs) try{ptyWs.close()}catch(_){}
+  const proto=location.protocol==='https:'?'wss:':'ws:';
+  ptyWs=new WebSocket(`${proto}//${location.host}/ws/pty?cols=72&rows=24`);
+  $('ptyStat').textContent='Connecting...';
+  ptyWs.onopen=()=>{$('ptyStat').textContent='Connected (bash 5.3)';};
+  ptyWs.onmessage=ev=>{
+    try{
+      const j=JSON.parse(ev.data);
+      if(j.type==='data'){
+        const scr=$('ptyScreen');
+        scr.textContent+=stripAnsi(j.data||'');
+        if(scr.textContent.length>40000) scr.textContent=scr.textContent.slice(-30000);
+        scr.scrollTop=scr.scrollHeight;
+      } else if(j.type==='exit'){ $('ptyStat').textContent='Exited'; }
+    }catch(_){}
+  };
+  ptyWs.onclose=()=>{$('ptyStat').textContent='Disconnected';};
+}
+function sendPtyRaw(d){ if(ptyWs&&ptyWs.readyState===1) ptyWs.send(JSON.stringify({type:'input',data:d})); }
+function sendPtyLine(s){ sendPtyRaw(s+'\n'); }
+function submitPtyLine(){ const v=$('ptyCmdIn').value; $('ptyCmdIn').value=''; sendPtyRaw(v+'\n'); }
+$('ptyCmdIn').onkeydown=e=>{ if(e.key==='Enter') submitPtyLine(); };
+
+// QuickJS-NG PTC REPL
+async function runPtc(){
+  $('ptcOut').textContent='Executing inside QuickJS-NG ARM64...';
+  const r=await api('/api/ptc/run',{method:'POST',body:JSON.stringify({code:$('ptcCode').value})});
+  $('ptcOut').textContent=JSON.stringify(r,null,2);
+}
+
+// CoW Transactional Reality Studio
+async function loadCow(){
+  const d=await api('/api/cow/worlds');
+  const steps=d.timeline||[], outbox=d.outbox||[];
+  $('topCowBadge').textContent='CoW '+steps.length;
+  $('proxyBtn').textContent='2PC Proxy: '+(d.staging_proxy_enabled?'ON':'OFF');
+  $('cowTimeline').innerHTML=steps.slice().reverse().map(s=>
+    `<div class="step-row"><div><b>#${s.step_index}</b> ${escHtml(s.label||'')}</div><div style="display:flex;gap:4px">
+      <button class="icon-btn" style="padding:2px 6px;font-size:10px" onclick="diffCow(${s.step_index})">Diff</button>
+      <button class="icon-btn warn" style="padding:2px 6px;font-size:10px" onclick="ttCow(${s.step_index})">Rewind</button>
+    </div></div>`
+  ).join('') || '<div style="font-size:11.5px;color:var(--txt-3)">No CoW steps yet.</div>';
+  $('outboxCnt').textContent=outbox.filter(x=>x.status==='staged').length;
+  $('outboxList').innerHTML=outbox.map(x=>`<div class="stat-kv"><span>${escHtml(x.method)} ${escHtml(x.url)}</span><b>${x.status}</b></div>`).join('')||'No staged HTTP mutations.';
+}
+async function snapCow(){ await api('/api/cow/begin',{method:'POST',body:JSON.stringify({label:'manual_snap'})}); loadCow(); }
+async function toggleProxy(){
+  const en=!$('proxyBtn').textContent.includes('ON');
+  await api('/api/cow/proxy',{method:'POST',body:JSON.stringify({enabled:en})}); loadCow();
+}
+async function diffCow(step){
+  const r=await api('/api/cow/diff?step='+step);
+  $('cowOut').style.display='block'; $('cowOut').textContent=JSON.stringify(r,null,2);
+}
+async function ttCow(step){
+  const hint=prompt('Optional hint to inject after rewinding:');
+  const r=await api('/api/cow/timetravel',{method:'POST',body:JSON.stringify({step_index:step,hint})});
+  $('cowOut').style.display='block'; $('cowOut').textContent=JSON.stringify(r,null,2); loadCow();
+}
+async function runSpeculate(){
+  const branches=[$('sb1').value,$('sb2').value,$('sb3').value,$('sb4').value].filter(Boolean);
+  const r=await api('/api/cow/speculate',{method:'POST',body:JSON.stringify({branches,verify_cmd:$('sbVerify').value})});
+  $('specOut').style.display='block'; $('specOut').textContent=JSON.stringify(r,null,2); loadCow();
+}
+async function flushOutbox(){
+  const r=await api('/api/cow/outbox/flush',{method:'POST',body:'{}'});
+  $('cowOut').style.display='block'; $('cowOut').textContent=JSON.stringify(r,null,2); loadCow();
+}
+
+// Trace-to-WASM JIT
+async function loadJit(){
+  const d=await api('/api/jit/status');
+  const rs=d.routines||[], cs=d.candidates||[];
+  $('jitList').innerHTML=rs.map(r=>
+    `<div class="step-row"><div><b>${escHtml(r.name||r.id)}</b><div style="font-size:10px;color:var(--txt-3)">${r.wasm_bytes}B .wasm · saved ~${r.tokens_saved||0} tok</div></div>
+     <div style="display:flex;gap:4px">
+       <button class="icon-btn ok" style="padding:2px 6px;font-size:10px" onclick="runWasm('${r.id}')">Run 0-tok</button>
+       <a class="icon-btn" style="padding:2px 6px;font-size:10px;text-decoration:none" href="/api/jit/wasm/${r.id}.wasm">.wasm</a>
+     </div></div>`
+  ).join('') || '<div style="font-size:11.5px;color:var(--txt-3)">No compiled WASM routines yet.</div>';
+  $('jitCand').innerHTML=cs.map(c=>`<div class="stat-kv"><span>${escHtml(c.signature||'')}</span><b>${c.count} hits</b></div>`).join('')||'No repeated traces profiled yet.';
+}
+async function runWasm(rid){
+  const r=await api('/api/jit/run',{method:'POST',body:JSON.stringify({routine_id:rid})});
+  alert(JSON.stringify(r,null,2)); loadJit();
+}
+async function compileSampleWasm(){
+  const r=await api('/api/jit/compile',{method:'POST',body:JSON.stringify({
+    name:'env_probe',
+    steps:[{tool:'bash',args_json:'{"command":"echo WASM_OK && uname -m"}',assert_mode:1,assert_pat:'WASM_OK',bind_var:'out'}]
   })});
-  loadConfig();
-};
-$('dsLoginBtn').onclick=async()=>{
-  const r = await api('/api/oauth/deepseek/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin:location.origin})});
-  if(r.authorize_url){
-    if(window.DSH_HOST && window.DSH_HOST.openInBrowser) window.DSH_HOST.openInBrowser(r.authorize_url);
+  loadJit();
+}
+
+// Models, OpenCode Zen / Go / Free Catalog & DeepSeek Config
+async function loadCatalogAndConfig(){
+  const [cat,cfg]=await Promise.all([api('/api/providers/catalog'),api('/api/config')]);
+  providerPresets=cat.presets||[]; curModelsCfg=cfg;
+  $('cfgProv').innerHTML=providerPresets.map(p=>`<option value="${p.id}">${escHtml(p.name)}</option>`).join('');
+  $('cfgProv').value=cfg.provider||'deepseek-api';
+  $('cfgUrl').value=cfg.base_url||'';
+  $('cfgProto').value=cfg.protocol||'auto';
+  $('cfgModel').value=cfg.model||'';
+  $('cfgKey').value=cfg.api_key||'';
+  $('cfgEffort').value=cfg.thinking_effort||'high';
+  $('cfgDemo').value=cfg.demo_mode?'true':'false';
+  $('topModelPill').textContent=`${cfg.provider||'dsh'} · ${cfg.model||'model'}`;
+  await refreshCatalogModels();
+}
+function onProviderPresetChange(){
+  const p=providerPresets.find(x=>x.id===$('cfgProv').value);
+  if(p){
+    $('cfgUrl').value=p.base_url;
+    $('cfgProto').value=p.protocol;
+    $('cfgModel').value=p.default_model;
+    $('cfgDemo').value=(p.id==='demo')?'true':'false';
+  }
+  refreshCatalogModels();
+}
+async function refreshCatalogModels(){
+  const prov=$('cfgProv').value, url=$('cfgUrl').value;
+  $('catSrc').textContent='fetching...';
+  const r=await api('/api/providers/models?provider='+encodeURIComponent(prov)+'&base_url='+encodeURIComponent(url));
+  catalogModels=r.models||[];
+  $('catSrc').textContent=(r.source||'ok')+' ('+catalogModels.length+')';
+  renderModelsList();
+}
+function renderModelsList(){
+  const q=($('modelFilter').value||'').toLowerCase(), cur=$('cfgModel').value;
+  const list=$('modelList'); list.innerHTML='';
+  const hits=catalogModels.filter(m=>!q||m.id.toLowerCase().includes(q)||(m.name||'').toLowerCase().includes(q)).slice(0,120);
+  for(const m of hits){
+    const d=document.createElement('div');
+    d.className='model-opt'+(m.id===cur?' active':'');
+    const freeTag=m.is_free?'<span class="badge ok">FREE</span>':'';
+    const ctx=m.context_limit?Math.round(m.context_limit/1000)+'k':'';
+    d.innerHTML=`<div style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(m.id)}</div>
+      <div style="font-size:10.5px;color:var(--txt-3)">${escHtml(m.name||'')} · ${m.recommended_api||''} ${ctx}</div></div><div>${freeTag}</div>`;
+    d.onclick=()=>{ $('cfgModel').value=m.id; renderModelsList(); };
+    list.appendChild(d);
+  }
+}
+async function saveCfg(){
+  const payload={
+    provider:$('cfgProv').value, protocol:$('cfgProto').value, base_url:$('cfgUrl').value.trim(),
+    model:$('cfgModel').value.trim(), api_key:$('cfgKey').value.trim(),
+    thinking_effort:$('cfgEffort').value, demo_mode:$('cfgDemo').value==='true'
+  };
+  const r=await api('/api/config',{method:'POST',body:JSON.stringify(payload)});
+  $('cfgNote').textContent='Saved: '+r.provider+' · '+r.model;
+  $('topModelPill').textContent=`${r.provider} · ${r.model}`;
+}
+async function startOAuth(){
+  const r=await api('/api/oauth/deepseek/start',{method:'POST',body:JSON.stringify({origin:location.origin})});
+  if(r.ok && r.authorize_url){
+    if(window.DSH_HOST&&DSH_HOST.openInBrowser) DSH_HOST.openInBrowser(r.authorize_url);
     else window.open(r.authorize_url,'_blank');
-  } else alert('OAuth init error: '+JSON.stringify(r));
-};
+  } else alert('OAuth start: '+JSON.stringify(r));
+}
+
+// Todos & Telemetry
+async function loadStats(){
+  const [st,td]=await Promise.all([api('/api/stats'),api('/api/todos')]);
+  const m=st.mobile||{}, w=st.workstation||{};
+  $('statsBody').innerHTML=[
+    ['Engine',st.version],['Port',st.port],['Process RSS',(m.rss_kb||0)+' KB'],
+    ['Avail RAM',Math.round((m.mem_avail_kb||0)/1024)+' MB / '+Math.round((m.mem_total_kb||0)/1024)+' MB'],
+    ['CPUs Online',m.cpu_online||'-'],['Thermal',(m.thermal_mc? (m.thermal_mc/1000).toFixed(1)+' °C':'-')],
+    ['bash / git / rg / curl / qjs',['bash','git','rg','curl','qjs'].map(k=>k+':'+(w[k]?'✓':'✕')).join(' ')]
+  ].map(([k,v])=>`<div class="stat-kv"><span>${k}</span><b>${escHtml(String(v))}</b></div>`).join('');
+  const todos=td.todos||[];
+  $('todosList').innerHTML=todos.map(t=>`<div class="stat-kv"><span>${escHtml(t.content)}</span><b>${escHtml(t.status)}</b></div>`).join('')||'<div style="font-size:11px;color:var(--txt-3)">No todos yet.</div>';
+}
+async function addTodo(){
+  const content=prompt('New todo item:');
+  if(!content) return;
+  const cur=await api('/api/todos');
+  const list=cur.todos||[]; list.push({id:'t'+Date.now(),content,status:'pending'});
+  await api('/api/todos',{method:'POST',body:JSON.stringify({todos:list})});
+  loadStats();
+}
 
 (async()=>{
-  const s = await api('/api/sessions');
-  if(s.active_session_id) curSession=s.active_session_id;
-  refreshStats();
+  initEvents();
+  await Promise.all([loadSessions(),loadCatalogAndConfig(),loadCow(),loadJit()]);
+  if(window.innerWidth>=960){
+    $('sidebar').classList.remove('collapsed');
+  }
 })();
 </script>
 </body>
 </html>
-"#;
+"####;

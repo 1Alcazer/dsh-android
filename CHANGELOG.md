@@ -5,6 +5,31 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.3-hybrid-workstation] - 2026-12-04
+
+Upgraded **DSH Hybrid Native (`0.2.3-alpha.3`)** into a full-featured native
+ARM64 Android workstation (`27 MB` 16 KB page-aligned Play-Protect-clean APK,
+`1.1 MB` standalone `dshd`, `~8.1 MB` standalone RSS).
+
+### Added & Upgraded
+
+- **Self-Contained ARM64 Workstation (`tools/stage_workstation.py`, `WorkstationInstaller.kt`)**:
+  Bundled 22 W^X-compliant `$ORIGIN`-patched ELF64 binaries and shared libraries
+  (`bash 5.3.20`, `git 2.56.1` + `git-remote-http`, `rg 16.0.0`, `curl 8.22.0`,
+  `quickjs-ng 0.18.0`, `libsqlite3.so 3.54.1` with FTS5, `libssl-3.so`/`libcrypto-3.so`)
+  plus 157 merged Android Conscrypt/system root CA certs and `git-core` templates.
+- **Embedded QuickJS-NG ES2023 PTC & SQLite FTS5 (`extras_ptc_sqlite.cpp`)**:
+  Native `ptc_eval` tool & `/api/ptc/run` REPL (`dsh.read`, `dsh.write`, `dsh.ls`,
+  `dsh.grep`, `dsh.bash` in `~1.9 ms`) and SQLite FTS5 BM25 transcript search
+  (`/api/sessions/search`, included in CoW DB snapshots).
+- **Interactive `forkpty()` Bash 5.3 Terminal (`/ws/pty`) & Workbench Studio (`web_ui.rs`)**:
+  Official Montserrat typography & dark/light tokens from `@deepseek-ai/dsh-web-frontend`,
+  collapsible Sessions/FTS5 sidebar, File Explorer + Code Editor, Git status/diff/log,
+  CoW StepWorld scrubber, and Trace-to-WASM JIT panel.
+- **OpenCode Zen / Go / Free + DeepSeek Catalog & Auto-Routing (`llm.rs`)**:
+  Live `/models` discovery from OpenCode Zen/Go alongside DeepSeek Account PKCE
+  OAuth and BYOK OpenAI/Anthropic/Responses endpoints.
+
 ## [0.2.3-hybrid-native] - 2026-12-03
 
 Rewrote the latest PC DeepSeek Harness (`0.2.3-alpha.3`) from TypeScript into a

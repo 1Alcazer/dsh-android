@@ -4,6 +4,7 @@
 #include "../include/dsh_hybrid.h"
 
 #include <jni.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -101,6 +102,20 @@ static int jni_http_trampoline(
 }
 
 extern "C" {
+
+JNIEXPORT void JNICALL Java_com_dsh_native_1_shell_NativeCore_nativeSetLibDir(
+    JNIEnv* env, jclass, jstring jDir
+) {
+    if (!jDir) return;
+    const char* dir = env->GetStringUTFChars(jDir, nullptr);
+    if (dir) {
+        dsh_set_native_lib_dir(dir);
+        char bash_path[1200];
+        snprintf(bash_path, sizeof(bash_path), "%s/libbash.so", dir);
+        dsh_sys_init(bash_path, 2);
+        env->ReleaseStringUTFChars(jDir, dir);
+    }
+}
 
 JNIEXPORT jint JNICALL Java_com_dsh_native_1_shell_NativeCore_nativeServerStart(
     JNIEnv* env, jclass cls, jstring jHost, jint port, jstring jWorkspace, jstring jDataDir

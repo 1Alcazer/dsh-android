@@ -105,6 +105,23 @@ int32_t dsh_sys_exec(const char* workdir, const char* cmd, int32_t timeout_ms, c
 int32_t dsh_sys_fast_grep(const char* root_dir, const char* pattern, int32_t max_matches, char* out_buf, int32_t out_cap);
 int32_t dsh_sys_mobile_stats(char* out_json, int32_t out_cap);
 
+/* Native library dir registration (Android nativeLibraryDir for dlopen & PATH) */
+void dsh_set_native_lib_dir(const char* dir);
+
+/* Interactive forkpty() native PTY terminal helpers */
+int32_t dsh_pty_start(const char* shell_path, const char* cwd, int32_t rows, int32_t cols, int32_t* out_pid);
+int32_t dsh_pty_read(int32_t fd, uint8_t* buf, int32_t max_len, int32_t timeout_ms);
+int32_t dsh_pty_write(int32_t fd, const uint8_t* buf, int32_t len);
+int32_t dsh_pty_resize(int32_t fd, int32_t rows, int32_t cols);
+void dsh_pty_close(int32_t pid, int32_t fd);
+
+/* ==================== 2b. Embedded QuickJS-NG PTC & SQLite 3.54 FTS5 ==================== */
+
+int32_t ptc_qjs_eval(const char* workspace, const char* code, char* out_json, int32_t out_cap);
+int32_t sqlite_fts_init(const char* db_path);
+int32_t sqlite_fts_index(const char* db_path, const char* session_id, const char* msg_id, const char* role, const char* content);
+int32_t sqlite_fts_search(const char* db_path, const char* query, int32_t limit, char* out_json, int32_t out_cap);
+
 /* ==================== 3. Rust Server & Harness Entrypoints ==================== */
 
 int32_t dsh_server_start(const char* host, uint16_t port, const char* workspace, const char* data_dir, const char* token);

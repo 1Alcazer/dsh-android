@@ -2,10 +2,30 @@
 
 use crate::json::Json;
 use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
 use std::fs;
+use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+extern "C" {
+    fn sqlite_fts_init(db_path: *const c_char) -> i32;
+    fn sqlite_fts_index(
+        db_path: *const c_char,
+        session_id: *const c_char,
+        msg_id: *const c_char,
+        role: *const c_char,
+        content: *const c_char,
+    ) -> i32;
+    fn sqlite_fts_search(
+        db_path: *const c_char,
+        query: *const c_char,
+        limit: i32,
+        out_json: *mut c_char,
+        out_cap: i32,
+    ) -> i32;
+}
 
 #[derive(Clone, Debug)]
 pub struct StoredMessage {
@@ -133,6 +153,27 @@ pub fn init_store(workspace: &str, data_dir: &str) {
             }
         }
         load_sessions_locked(&mut g);
+        let db_file = dd.join("dsh_state.db");
+        if let Ok(c_db) = CString::new(db_file.to_string_lossy().as_bytes()) {
+            let need_backfill = !db_file.exists();
+            let rc = unsafe { sqlite_fts_init(c_db.as_ptr()) };
+            if rc == 0 && need_backfill {
+                for s in g.sessions.values() {
+                    for m in &s.messages {
+                        if let (Ok(cs), Ok(cm), Ok(cr), Ok(cc)) = (
+                            CString::new(s.id.as_str()),
+                            CString::new(m.id.as_str()),
+                            CString::new(m.role.as_str()),
+                            CString::new(m.content.as_str()),
+                        ) {
+                            unsafe {
+                                sqlite_fts_index(c_db.as_ptr(), cs.as_ptr(), cm.as_ptr(), cr.as_ptr(), cc.as_ptr());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if g.sessions.is_empty() {
             let sid = create_session_locked(&mut g, "Default Session");
             g.active_session_id = sid;
@@ -140,6 +181,23 @@ pub fn init_store(workspace: &str, data_dir: &str) {
             g.active_session_id = g.sessions.keys().next().cloned().unwrap_or_default();
         }
     }
+}
+
+pub fn db_path_str() -> Option<String> {
+    store().lock().ok().map(|g| g.data_dir.join("dsh_state.db").to_string_lossy().into_owned())
+}
+
+pub fn search_sessions_fts(query: &str, limit: i32) -> Json {
+    let Some(db) = db_path_str() else {
+        return Json::parse(r#"{"ok":false,"results":[]}"#).unwrap();
+    };
+    let (Ok(c_db), Ok(c_q)) = (CString::new(db.as_bytes()), CString::new(query)) else {
+        return Json::parse(r#"{"ok":false,"results":[]}"#).unwrap();
+    };
+    let mut buf = vec![0 as c_char; 32768];
+    unsafe { sqlite_fts_search(c_db.as_ptr(), c_q.as_ptr(), limit, buf.as_mut_ptr(), buf.len() as i32); }
+    let s = unsafe { CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned() };
+    Json::parse(&s).unwrap_or_else(|_| Json::parse(r#"{"ok":false,"results":[]}"#).unwrap())
 }
 
 pub fn save_config_locked(g: &AppStore) {
@@ -183,18 +241,66 @@ pub fn create_session_locked(g: &mut AppStore, title: &str) -> String {
 }
 
 pub fn append_message(session_id: &str, msg: StoredMessage) {
+    let mut index_payload: Option<(String, String, String, String, String)> = None;
     if let Ok(mut g) = store().lock() {
         let dd = g.data_dir.clone();
         if let Some(s) = g.sessions.get_mut(session_id) {
             if s.title == "Default Session" && msg.role == "user" && !msg.content.is_empty() {
                 s.title = msg.content.chars().take(42).collect();
             }
+            index_payload = Some((
+                dd.join("dsh_state.db").to_string_lossy().into_owned(),
+                session_id.to_string(),
+                msg.id.clone(),
+                msg.role.clone(),
+                msg.content.clone(),
+            ));
             s.messages.push(msg);
             s.updated_ms = now_ms();
             let snap = s.clone();
             persist_session(&dd, &snap);
         }
     }
+    if let Some((db, sid, mid, role, content)) = index_payload {
+        if let (Ok(cdb), Ok(cs), Ok(cm), Ok(cr), Ok(cc)) = (
+            CString::new(db.as_bytes()),
+            CString::new(sid.as_str()),
+            CString::new(mid.as_str()),
+            CString::new(role.as_str()),
+            CString::new(content.as_str()),
+        ) {
+            unsafe { sqlite_fts_index(cdb.as_ptr(), cs.as_ptr(), cm.as_ptr(), cr.as_ptr(), cc.as_ptr()); }
+        }
+    }
+}
+
+pub fn delete_session_file(data_dir: &Path, session_id: &str) {
+    let _ = fs::remove_file(data_dir.join("sessions").join(format!("{}.jsonl", session_id)));
+}
+
+pub fn export_session_markdown(s: &Session) -> String {
+    let mut out = format!("# {}\n\nSession ID: `{}`\n\n", s.title, s.id);
+    for m in &s.messages {
+        let heading = match m.role.as_str() {
+            "user" => "## User",
+            "assistant" => "## Assistant",
+            _ => &format!("### Tool `{}`", m.tool_name),
+        };
+        out.push_str(heading);
+        out.push_str("\n\n");
+        if !m.reasoning.is_empty() {
+            out.push_str("<details><summary>Reasoning</summary>\n\n");
+            out.push_str(&m.reasoning);
+            out.push_str("\n\n</details>\n\n");
+        }
+        out.push_str(&m.content);
+        out.push_str("\n\n---\n\n");
+    }
+    out
+}
+
+pub fn save_session(data_dir: &Path, s: &Session) {
+    persist_session(data_dir, s);
 }
 
 fn persist_session(data_dir: &Path, s: &Session) {

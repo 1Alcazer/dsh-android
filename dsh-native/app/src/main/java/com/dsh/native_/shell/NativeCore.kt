@@ -72,6 +72,8 @@ object NativeCore {
 
     // ==================== Hybrid Rust + Zig + C++20 Server & CoW Bridge ====================
 
+    @JvmStatic external fun nativeSetLibDir(libDir: String)
+
     @JvmStatic external fun nativeServerStart(
         host: String,
         port: Int,

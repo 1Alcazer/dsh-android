@@ -80,20 +80,46 @@ extern "C" {
 
 static OPENSSL: OnceLock<Option<OpenSslApi>> = OnceLock::new();
 
+fn dlopen_search(names: &[&str], suffix_file: &str) -> *mut c_void {
+    const RTLD_LAZY: c_int = 1;
+    unsafe {
+        if let Ok(lib_dir) = std::env::var("DSH_LIB_DIR") {
+            let p = format!("{lib_dir}/{suffix_file}\0");
+            let h = dlopen(p.as_ptr().cast(), RTLD_LAZY);
+            if !h.is_null() {
+                return h;
+            }
+        }
+        for name in names {
+            let h = dlopen(name.as_ptr().cast(), RTLD_LAZY);
+            if !h.is_null() {
+                return h;
+            }
+        }
+        std::ptr::null_mut()
+    }
+}
+
 fn load_openssl() -> Option<&'static OpenSslApi> {
     OPENSSL.get_or_init(|| unsafe {
-        const RTLD_LAZY: c_int = 1;
-        let mut lssl = dlopen(b"libssl.so.3\0".as_ptr().cast(), RTLD_LAZY);
-        if lssl.is_null() {
-            lssl = dlopen(b"/data/user/0/com.agy/files/usr/lib/libssl.so.3\0".as_ptr().cast(), RTLD_LAZY);
-        }
-        if lssl.is_null() {
-            lssl = dlopen(b"libssl.so\0".as_ptr().cast(), RTLD_LAZY);
-        }
-        let mut lcry = dlopen(b"libcrypto.so.3\0".as_ptr().cast(), RTLD_LAZY);
-        if lcry.is_null() {
-            lcry = dlopen(b"/data/user/0/com.agy/files/usr/lib/libcrypto.so.3\0".as_ptr().cast(), RTLD_LAZY);
-        }
+        let lssl = dlopen_search(
+            &[
+                "libssl-3.so\0",
+                "libssl.so.3\0",
+                "/data/user/0/com.agy/files/usr/lib/libssl.so.3\0",
+                "libssl.so\0",
+            ],
+            "libssl-3.so",
+        );
+        let lcry = dlopen_search(
+            &[
+                "libcrypto-3.so\0",
+                "libcrypto.so.3\0",
+                "/data/user/0/com.agy/files/usr/lib/libcrypto.so.3\0",
+                "libcrypto.so\0",
+            ],
+            "libcrypto-3.so",
+        );
         if lssl.is_null() {
             return None;
         }

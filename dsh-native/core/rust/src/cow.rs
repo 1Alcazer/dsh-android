@@ -245,7 +245,8 @@ pub fn time_travel_to(
         (wid, g.timeline[step_index].clone())
     };
 
-    let restore_json = restore_world(workspace, &wid, None)?;
+    let db_path = crate::storage::db_path_str();
+    let restore_json = restore_world(workspace, &wid, db_path.as_deref())?;
     let mut res = Json::obj();
     res.set("ok", Json::Bool(true));
     res.set("restored_step", Json::Num(step_index as f64));

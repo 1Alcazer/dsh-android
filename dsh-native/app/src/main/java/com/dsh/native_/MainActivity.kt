@@ -194,7 +194,12 @@ class MainActivity : Activity() {
             }
         })
 
+        com.dsh.native_.shell.WorkstationInstaller.ensureInstalled(this)
+
         if (com.dsh.native_.shell.NativeCore.isNativeLoaded) {
+            runCatching {
+                com.dsh.native_.shell.NativeCore.nativeSetLibDir(applicationInfo.nativeLibraryDir)
+            }
             nativeServerPort = runCatching {
                 com.dsh.native_.shell.NativeCore.nativeServerStart(
                     "127.0.0.1",

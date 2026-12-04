@@ -14,22 +14,25 @@ WebView.
 This repository builds a signed, installable APK entirely on the device (and
 on any Linux host) without Gradle.
 
-> **New: [`dsh-native/`](dsh-native/) (DSH Hybrid Native 0.2.3-alpha.3)** — A
-> complete, zero-Node, zero-`proot` rewrite of the latest DeepSeek Harness PC
-> engine in **Hybrid Rust + Zig + C/C++20** natively on ARM64 (`1.8 MB`
-> Play-Protect-clean APK + `948 KB` standalone `dshd` native server, **5.3 MB**
-> live RSS):
-> - **Latest DSH `0.2.3-alpha.3` Parity**: Dual Anthropic Messages
->   (`/anthropic/v1/messages`) & OpenAI SSE, DeepSeek Account PKCE OAuth,
->   `DeepSeek-V4.1-Flash` / `DeepSeek-V4-Pro` 1M context, native HTTP + SSE +
->   RFC6455 `/api/remote.mux` WebSocket server.
+> **New: [`dsh-native/`](dsh-native/) (DSH Hybrid Native 0.2.3-alpha.3 Workstation)** — A
+> complete, zero-Node, zero-`proot` ARM64 rewrite of DeepSeek Harness PC engine +
+> native developer workstation in **Hybrid Rust + Zig + C/C++20** (`27 MB`
+> 16 KB page-aligned Play-Protect-clean APK + `1.1 MB` standalone `dshd`,
+> **~8.1 MB** standalone RSS):
+> - **Latest DSH `0.2.3-alpha.3` Parity & Desktop-Class UI**: Montserrat
+>   typography & dark/light theme, SQLite 3.54 FTS5 session search, File Explorer
+>   + Editor, Git diff/log, interactive `forkpty()` Bash 5.3 WebSocket terminal
+>   (`/ws/pty`), OpenCode Zen/Go/Free live `/models` catalog, DeepSeek Account
+>   PKCE OAuth, and Anthropic Messages / OpenAI Chat / Responses routing.
+> - **Native ARM64 Workstation + QuickJS-NG ES2023 PTC**: Embedded `bash 5.3.20`,
+>   `git 2.56.1`, `rg 16.0.0`, `curl 8.22.0`, `qjs 0.18.0`, and `ptc_eval`
+>   programmatic tool-calling sandbox with `dsh.{read,write,ls,grep,bash}`.
 > - **Multimodal File Uploads**: Full `WebChromeClient.onShowFileChooser`
 >   picker + `multipart/form-data`, `application/octet-stream`, & base64 upload
 >   routes with native binary PNG/JPEG/WebP/GIF dimension sniffing.
 > - **Transactional Reality (Copy-on-Write Worlds)**: Instant `FICLONE`/CAS
->   micro-snapshots, 2PC outbound HTTP staging proxy, **4-Way Speculative
->   Parallel Branching** (verify winner atomically, vaporize 3 losers), and
->   **Time-Travel Replay** (`cow_timetravel`).
+>   filesystem + SQLite WAL micro-snapshots, 2PC outbound HTTP staging proxy,
+>   **4-Way Speculative Parallel Branching**, and **Time-Travel Replay** (`cow_timetravel`).
 > - **Trace-to-WASM JIT Distillation**: V8-style profiler compiling hot
 >   tool-call loops into genuine `.wasm` bytecode executed in a native Zig VM
 >   at 0 LLM tokens with automatic `DeoptGuard` fallback.
@@ -38,8 +41,8 @@ on any Linux host) without Gradle.
 
 Grab the signed APK or standalone ARM64 binary from Releases:
 
-- [**DSH-Android-Preview.apk**](https://github.com/1Alcazer/dsh-android/releases/download/v0.2.3-hybrid-native/DSH-Android-Preview.apk) (`1.8 MB`, Hybrid Rust+Zig+C++ `arm64-v8a`, Play-Protect-clean)
-- [**dshd-arm64**](https://github.com/1Alcazer/dsh-android/releases/download/v0.2.3-hybrid-native/dshd-arm64) (`948 KB`, standalone native ARM64 server & CLI binary)
+- [**DSH-Android-Preview.apk**](https://github.com/1Alcazer/dsh-android/releases/download/v0.2.3-hybrid-native/DSH-Android-Preview.apk) (`27 MB`, Hybrid Rust+Zig+C++ + ARM64 Workstation, 16 KB aligned, Play-Protect-clean)
+- [**dshd-arm64**](https://github.com/1Alcazer/dsh-android/releases/download/v0.2.3-hybrid-native/dshd-arm64) (`1.1 MB`, standalone native ARM64 server & CLI binary)
 - [**DSH-Android-0.1.3.apk**](https://github.com/1Alcazer/dsh-android/releases/download/v0.1.3/DSH-Android-0.1.3.apk) (123.9 MiB, bundled Node runtime `arm64`)
 - [All releases](https://github.com/1Alcazer/dsh-android/releases)
 

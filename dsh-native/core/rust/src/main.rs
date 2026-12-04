@@ -117,7 +117,44 @@ fn run_self_test(workspace: &str, data_dir: &str) {
     assert!(att.is_image && att.width == 1280 && att.height == 720);
     println!("PASS: Upload Binary Sniffer PNG {}x{} sha256={}", att.width, att.height, &att.sha256[..12]);
 
-    // 7. Mobile stats & total time
+    // 7. Test QuickJS-NG ES2023 Programmatic Tool Calling (PTC)
+    let ptc = tools::eval_ptc_js(
+        workspace,
+        "dsh.write('ptc_probe.txt', 'quickjs-ptc-verified\\n');\n\
+         const txt = dsh.read('ptc_probe.txt');\n\
+         const g = dsh.grep('quickjs-ptc-verified', 5);\n\
+         const b = dsh.bash('echo ptc_exec_ok');\n\
+         console.log('ptc_done');\n\
+         ({ ok: g.includes('ptc_probe.txt') && b.output.includes('ptc_exec_ok'), len: txt.length });"
+    );
+    assert_eq!(ptc.get("ok").and_then(|v| v.as_bool()), Some(true), "ptc={}", ptc.to_json());
+    assert_eq!(ptc.get("result").and_then(|r| r.get("ok")).and_then(|v| v.as_bool()), Some(true), "ptc={}", ptc.to_json());
+    println!("PASS: QuickJS-NG PTC evaluated ES2023 + native tools: {}", ptc.to_json());
+
+    // 8. Test SQLite 3.54 FTS5 Transcript Search
+    let sid_active = dsh_core::storage::store().lock().unwrap().active_session_id.clone();
+    dsh_core::storage::append_message(&sid_active, dsh_core::storage::StoredMessage {
+        id: "fts_probe_1".into(),
+        role: "assistant".into(),
+        content: "Hybrid Zig WebAssembly JIT compiler with QuickJS-NG and FTS5".into(),
+        reasoning: String::new(),
+        tool_name: String::new(),
+        tool_call_id: String::new(),
+        attachments: Vec::new(),
+        step_index: None,
+        timestamp_ms: 1,
+    });
+    let fts = dsh_core::storage::search_sessions_fts("QuickJS WebAssembly", 5);
+    assert_eq!(fts.get("ok").and_then(|v| v.as_bool()), Some(true), "fts={}", fts.to_json());
+    assert!(!fts.get("results").and_then(|v| v.as_arr()).map(|a| a.is_empty()).unwrap_or(true), "fts={}", fts.to_json());
+    println!("PASS: SQLite 3.54 FTS5 indexed & BM25 matched: {}", fts.to_json());
+
+    // 9. Test Provider Presets & OpenCode Catalog Structure
+    let provs = dsh_core::llm::builtin_providers_json();
+    assert!(!provs.as_arr().map(|a| a.is_empty()).unwrap_or(true));
+    println!("PASS: Builtin provider presets count={}", provs.as_arr().map(|a| a.len()).unwrap_or(0));
+
+    // 10. Mobile stats & total time
     println!("MOBILE_STATS: {}", tools::mobile_stats_json().to_json());
     println!("ALL_HYBRID_CORE_TESTS_PASSED in {} ms", t0.elapsed().as_millis());
 }

@@ -28,6 +28,25 @@ extern "C" {
         out_cap: i32,
     ) -> i32;
     fn dsh_sys_mobile_stats(out_json: *mut c_char, out_cap: i32) -> i32;
+    fn ptc_qjs_eval(workspace: *const c_char, code: *const c_char, out_json: *mut c_char, out_cap: i32) -> i32;
+}
+
+pub fn eval_ptc_js(workspace: &str, code: &str) -> Json {
+    let Ok(c_ws) = CString::new(workspace) else {
+        return Json::parse(r#"{"ok":false,"error":"bad workspace"}"#).unwrap();
+    };
+    let Ok(c_code) = CString::new(code) else {
+        return Json::parse(r#"{"ok":false,"error":"nul byte in js code"}"#).unwrap();
+    };
+    let mut out = vec![0 as c_char; 131072];
+    unsafe { ptc_qjs_eval(c_ws.as_ptr(), c_code.as_ptr(), out.as_mut_ptr(), out.len() as i32); }
+    let txt = unsafe { CStr::from_ptr(out.as_ptr()).to_string_lossy().into_owned() };
+    Json::parse(&txt).unwrap_or_else(|_| {
+        let mut o = Json::obj();
+        o.set("ok", Json::Bool(false));
+        o.set("error", Json::Str(txt));
+        o
+    })
 }
 
 pub type AndroidHostToolFn = extern "C" fn(
@@ -102,6 +121,12 @@ pub fn tool_schemas_json(protocol: &str) -> Vec<Json> {
             r#"{"type":"object","properties":{"step_index":{"type":"integer"},"patched_output":{"type":"string"},"hint":{"type":"string"}},"required":["step_index"]}"#),
         ("wasm_jit_run", "Execute a compiled zero-token WASM JIT routine by id, auto-deoptimizing if an assertion fails.",
             r#"{"type":"object","properties":{"routine_id":{"type":"string"},"params":{"type":"object"}},"required":["routine_id"]}"#),
+        ("ptc_eval", "Programmatic Tool Calling: execute an ES2023 JavaScript script in the embedded QuickJS-NG engine with `dsh.read`, `dsh.write`, `dsh.ls`, `dsh.grep`, `dsh.bash`, and `dsh.readJson` to orchestrate multi-file/shell tasks in 1 LLM turn.",
+            r#"{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}"#),
+        ("git", "Run a native ARM64 git command inside the workspace (status, diff, log, branch, commit, clone, push).",
+            r#"{"type":"object","properties":{"args":{"type":"string"}},"required":["args"]}"#),
+        ("sessions_search", "Full-text BM25 search across all historical DSH sessions using embedded SQLite 3.54 FTS5.",
+            r#"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}"#),
         ("todo", "Read or update task checklist items.",
             r#"{"type":"object","properties":{"action":{"type":"string","enum":["list","set"]},"items":{"type":"array"}},"required":["action"]}"#),
     ];
@@ -137,8 +162,9 @@ pub fn dispatch_tool(workspace: &str, name: &str, args_json: &str, record_cow: b
         .map(|g| (record_cow && g.config.sandbox_2pc_proxy || record_cow, g.config.auto_jit))
         .unwrap_or((record_cow, true));
 
-    if auto_cow && !matches!(name, "cow_timetravel" | "read" | "grep" | "project_recon" | "todo") {
-        let _ = cow::begin_world_step(workspace, None, &format!("tool:{}", name), name, &out);
+    if auto_cow && !matches!(name, "cow_timetravel" | "read" | "grep" | "project_recon" | "todo" | "sessions_search") {
+        let dbp = storage::db_path_str();
+        let _ = cow::begin_world_step(workspace, dbp.as_deref(), &format!("tool:{}", name), name, &out);
     }
     if auto_jit {
         let _ = jit::profile_tool_call(name, args_json, rc, &out);
@@ -270,6 +296,25 @@ fn execute_tool_inner(workspace: &str, name: &str, args: &Json) -> (i32, String)
                 Err(e) => (1, e),
             }
         }
+        "ptc_eval" => {
+            let code = args.get("code").and_then(|v| v.as_str()).unwrap_or("");
+            if code.trim().is_empty() {
+                return (1, "Error: code required".into());
+            }
+            let res = eval_ptc_js(workspace, code);
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            (if ok { 0 } else { 1 }, res.to_json())
+        }
+        "git" => {
+            let git_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("status -sb");
+            let cmd = format!("git {}", git_args);
+            shell_exec(workspace, &cmd, 30_000)
+        }
+        "sessions_search" => {
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let lim = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20) as i32;
+            (0, storage::search_sessions_fts(q, lim).to_json())
+        }
         "todo" => {
             let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
             if let Ok(mut g) = storage::store().lock() {
@@ -399,4 +444,43 @@ fn walk_tree(root: &Path, rel: &str, depth: usize, max_depth: usize, max_entries
             out.push(format!("{} ({}B)", child_rel, sz));
         }
     }
+}
+
+pub fn list_dir_json(workspace: &str, rel_dir: &str) -> Json {
+    let target = resolve_ws_path(workspace, rel_dir);
+    let mut entries = Vec::new();
+    if let Ok(rd) = fs::read_dir(&target) {
+        let mut items: Vec<_> = rd.flatten().collect();
+        items.sort_by(|a, b| {
+            let ad = a.path().is_dir();
+            let bd = b.path().is_dir();
+            bd.cmp(&ad).then_with(|| a.file_name().cmp(&b.file_name()))
+        });
+        for ent in items.into_iter().take(400) {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if matches!(name.as_str(), ".dsh_worlds" | ".dsh_checkpoints") {
+                continue;
+            }
+            let p = ent.path();
+            let is_dir = p.is_dir();
+            let size = ent.metadata().map(|m| m.len()).unwrap_or(0);
+            let clean_rel = if rel_dir.is_empty() || rel_dir == "." {
+                name.clone()
+            } else {
+                format!("{}/{}", rel_dir.trim_end_matches('/'), name)
+            };
+            let mut o = Json::obj();
+            o.set("name", Json::Str(name));
+            o.set("path", Json::Str(clean_rel));
+            o.set("is_dir", Json::Bool(is_dir));
+            o.set("size", Json::Num(size as f64));
+            entries.push(o);
+        }
+    }
+    let mut root = Json::obj();
+    root.set("ok", Json::Bool(true));
+    root.set("workspace", Json::Str(workspace.into()));
+    root.set("rel", Json::Str(rel_dir.into()));
+    root.set("entries", Json::Arr(entries));
+    root
 }
