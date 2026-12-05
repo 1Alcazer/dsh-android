@@ -1,15 +1,14 @@
 {
-  "schema": 1,
-  "dshVersion": "0.2.2-rc.2",
-  "gitVersion": "2.56.1",
-  "packed": "tar.gz with symlinks preserved",
-  "patches": [
-    "app-boot internals fallback (engine/payload-patch.mjs)"
-  ],
-  "pruned": [
-    "@deepseek-ai+libreoffice-kit-wasm@0.2.3",
-    "27 test directories"
-  ],
-  "bytes": 88777991,
-  "sha256": "62d6760d9215e0203ac8bb2fd87bae788b0c487424c1a4ccdf2195b2584f0bc1"
+  "schema": 2,
+  "upstream": "deepseek-ai/deepseek-harness",
+  "version": "0.2.3-alpha.3",
+  "cordisVersion": "4.2.0-alpha.2",
+  "arch": "arm64-v8a",
+  "nodeVersion": "26.14.0",
+  "entry": "node_modules/@deepseek-ai/dsh/lib/bin.js",
+  "sha256": "5ba422af490debbaa576a738859ff680af24343ea33f173b77bafb0f17abeba6",
+  "archiveBytes": 64985570,
+  "unpackedBytes": 261547009,
+  "entries": 38834,
+  "symlinks": 3510
 }

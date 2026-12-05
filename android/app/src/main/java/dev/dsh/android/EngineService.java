@@ -3,185 +3,154 @@ package dev.dsh.android;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
-import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
 import android.os.PowerManager;
 
 /**
- * Keeps the engine process alive (and the CPU awake) while the app is in the
- * background, with a low-importance notification for status and control.
- *
- * <p>The service uses the {@code specialUse} foreground type because it hosts a
- * local developer tool rather than syncing data; Android 15 caps {@code
- * dataSync} at six hours, which would silently kill long sessions.</p>
+ * Foreground service keeping the on-device Bionic ARM64 Node engine active while
+ * streaming agent turns, running background subagents, or editing projects.
  */
 public final class EngineService extends Service implements Engine.Listener {
-    public static final String ACTION_START = "dev.dsh.android.action.START";
-    public static final String ACTION_STOP = "dev.dsh.android.action.STOP";
-    private static final int NOTIFICATION_ID = 41;
-    private static final long[] RESTART_DELAYS_MS = {
-            3_000L, 10_000L, 30_000L, 60_000L, 120_000L
-    };
+    private static final int NOTIFICATION_ID = 1001;
+    private static final String ACTION_START = "dev.dsh.android.action.START";
+    private static final String ACTION_STOP = "dev.dsh.android.action.STOP";
 
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private Engine engine;
     private PowerManager.WakeLock wakeLock;
-    private boolean foreground;
-    private boolean explicitStop;
-    private boolean restartScheduled;
-    private int failures;
+    private Engine engine;
 
-    private final Runnable restart = () -> {
-        restartScheduled = false;
-        if (explicitStop || engine.state() == Engine.State.RUNNING) return;
-        LogStore.append("service", "auto-restarting engine after crash");
-        engine.start();
-    };
+    public static void start(Context context) {
+        Intent intent = new Intent(context, EngineService.class).setAction(ACTION_START);
+        if (Build.VERSION.SDK_INT >= 26) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    public static void stop(Context context) {
+        context.stopService(new Intent(context, EngineService.class));
+    }
 
     @Override
     public void onCreate() {
         super.onCreate();
         engine = Engine.get(this);
         engine.addListener(this);
-        PowerManager power = getSystemService(PowerManager.class);
-        if (power != null) {
-            wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dsh:engine");
-            wakeLock.setReferenceCounted(false);
-        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent == null ? null : intent.getAction();
+        String action = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_STOP.equals(action)) {
-            explicitStop = true;
-            main.removeCallbacks(restart);
-            restartScheduled = false;
-            engine.stop();
-            stopSelf();
+            if (engine != null) engine.stop();
+            stopSelfCleanly();
             return START_NOT_STICKY;
         }
-        explicitStop = false;
-        if (startId == 1) failures = 0;
-        startInForeground(notificationText());
-        engine.start();
+        promoteForeground(buildNotification(
+                engine != null ? engine.state() : Engine.State.STARTING,
+                engine != null ? engine.statusMessage() : getString(R.string.engine_preparing)));
+        acquireWakeLock();
         return START_STICKY;
     }
 
-    private void startInForeground(String text) {
-        Notification notification = buildNotification(text);
-        try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION_ID, notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
-            foreground = true;
-        } catch (Exception error) {
-            // Android 12+ can refuse a foreground start from the background. The
-            // engine still starts; the next foreground activity restarts the
-            // service and promotes it again.
-            foreground = false;
-            LogStore.append("service", "foreground start refused: " + error);
+    private void promoteForeground(Notification notification) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
         }
-        updateWakeLock();
     }
 
-    private Notification buildNotification(String text) {
-        PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent stop = PendingIntent.getService(this, 1,
-                new Intent(this, EngineService.class).setAction(ACTION_STOP),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    private Notification buildNotification(Engine.State state, String message) {
+        Intent openIntent = new Intent(this, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent contentPending = PendingIntent.getActivity(
+                this, 0, openIntent, pendingFlags());
+
+        Intent stopIntent = new Intent(this, EngineService.class).setAction(ACTION_STOP);
+        PendingIntent stopPending = PendingIntent.getService(
+                this, 1, stopIntent, pendingFlags());
+
+        String title;
+        if (state == Engine.State.RUNNING && engine != null && engine.port() > 0) {
+            title = "DeepSeek Harness · port " + engine.port();
+        } else if (state == Engine.State.PREPARING) {
+            title = "Preparing native engine";
+        } else {
+            title = "Starting DeepSeek Harness";
+        }
+        String text = (message != null && !message.isEmpty())
+                ? message
+                : getString(R.string.app_subtitle);
 
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, App.CHANNEL_ENGINE)
                 : new Notification.Builder(this);
-        return builder
-                .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("DSH engine")
+        builder.setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(title)
                 .setContentText(text)
-                .setContentIntent(open)
                 .setOngoing(true)
-                .setShowWhen(false)
-                .setCategory(Notification.CATEGORY_SERVICE)
-                .setVisibility(Notification.VISIBILITY_SECRET)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(contentPending)
                 .addAction(new Notification.Action.Builder(
-                        android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop).build())
-                .build();
+                        null, "Stop", stopPending).build());
+        return builder.build();
     }
 
-    private String notificationText() {
-        Engine.State state = engine.state();
-        if (state == Engine.State.RUNNING) {
-            int port = engine.port();
-            return port > 0 ? "Running on port " + port + " · tap to open"
-                    : "Running · tap to open";
+    private static int pendingFlags() {
+        return PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+    }
+
+    private void acquireWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) return;
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (pm == null) return;
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DshAndroid::EngineWakeLock");
+        wakeLock.setReferenceCounted(false);
+        wakeLock.acquire();
+    }
+
+    private void releaseWakeLock() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try {
+                wakeLock.release();
+            } catch (Throwable ignored) {
+            }
         }
-        if (state == Engine.State.EXTRACTING) return "Preparing the engine…";
-        if (state == Engine.State.STARTING) return "Starting the engine…";
-        if (state == Engine.State.FAILED) return "Engine stopped with an error";
-        return "Waiting for the engine";
+    }
+
+    private void stopSelfCleanly() {
+        releaseWakeLock();
+        if (Build.VERSION.SDK_INT >= 24) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
+        stopSelf();
     }
 
     @Override
     public void onState(Engine.State state, String message, int progressPercent) {
-        if (state == Engine.State.RUNNING) {
-            failures = 0;
-            restartScheduled = false;
-            main.removeCallbacks(restart);
-        } else if (state == Engine.State.FAILED) {
-            scheduleRestart();
-        }
-        if (!foreground) return;
-        android.app.NotificationManager manager =
-                getSystemService(android.app.NotificationManager.class);
-        if (manager != null) {
-            manager.notify(NOTIFICATION_ID, buildNotification(notificationText()));
-        }
-        updateWakeLock();
-    }
-
-    private void scheduleRestart() {
-        if (explicitStop || restartScheduled || failures >= RESTART_DELAYS_MS.length) {
-            if (failures >= RESTART_DELAYS_MS.length) {
-                LogStore.append("service", "engine keeps failing; leaving it stopped");
-            }
+        if (state == Engine.State.STOPPED || state == Engine.State.FAILED) {
+            stopSelfCleanly();
             return;
         }
-        long delay = RESTART_DELAYS_MS[failures];
-        failures++;
-        restartScheduled = true;
-        LogStore.append("service", "engine failed; retrying in " + (delay / 1000) + "s ("
-                + failures + "/" + RESTART_DELAYS_MS.length + ")");
-        main.postDelayed(restart, delay);
-    }
-
-    private void updateWakeLock() {
-        if (wakeLock == null) return;
-        Engine.State state = engine.state();
-        boolean needed = state == Engine.State.EXTRACTING
-                || state == Engine.State.STARTING
-                || state == Engine.State.RUNNING;
-        if (needed && !wakeLock.isHeld()) {
-            wakeLock.acquire();
-        } else if (!needed && wakeLock.isHeld()) {
-            wakeLock.release();
+        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+        if (nm != null) {
+            nm.notify(NOTIFICATION_ID, buildNotification(state, message));
         }
     }
 
     @Override
     public void onDestroy() {
-        main.removeCallbacks(restart);
-        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (engine != null) engine.removeListener(this);
+        releaseWakeLock();
         super.onDestroy();
     }
 

@@ -34,3 +34,11 @@ dsh-native/android-stubs/
 dsh-native/app/libs/
 dsh-native/app/src/main/jniLibs/
 dsh-native/app/src/main/assets/workstation.tar.gz
+
+# Upstream 0.2.3-alpha.3 staging & build outputs
+stage-dsh/
+native-src/
+native-build/
+build/
+dist/
+tmp-*/

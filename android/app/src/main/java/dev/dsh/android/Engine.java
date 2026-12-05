@@ -1,1106 +1,963 @@
 package dev.dsh.android;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.content.res.AssetManager;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
+import android.os.Environment;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashSet;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
 /**
- * Owns the on-device DSH engine: payload extraction, profile seeding, the Node
- * child process, URL discovery, and recovery. One instance per app process.
- *
- * All mutating work runs on a single worker thread. State and log callbacks are
- * delivered on the main thread so activities can render without extra care.
+ * Owns extraction, native Bionic setup, and process lifecycle of the on-device
+ * {@code @deepseek-ai/dsh@0.2.3-alpha.3} engine running on {@code libnode.so}.
  */
 public final class Engine {
-    public enum State {IDLE, EXTRACTING, STARTING, RUNNING, STOPPED, FAILED}
-
-    public interface Listener {
-        default void onState(State state, String message, int progressPercent) {
-        }
-
-        default void onReady(String url) {
-        }
-
-        default void onLog(String line) {
-        }
+    public enum State {
+        STOPPED,
+        PREPARING,
+        STARTING,
+        RUNNING,
+        FAILED
     }
 
-    public static final String DSH_VERSION = "0.2.2-rc.2";
-    public static final String NODE_VERSION = "26.13.1";
-    public static final String GIT_VERSION = "2.56.1";
-    private static final String DSH_BIN = "node_modules/@deepseek-ai/dsh/lib/bin.js";
-    private static final String SAFE_MODE_SCRIPT =
-            "node_modules/@deepseek-ai/dsh/dsh-android-safe-mode.mjs";
-    private static final String PAYLOAD_MARKER = ".payload-sha256";
-    /** Hashed CA directories shipped by Android and its vendors. */
-    private static final String[] CA_DIRECTORIES = {
-            "/apex/com.android.conscrypt/cacerts",
-            "/system/etc/security/cacerts",
-            "/system/etc/security/cacerts_google",
-            "/data/misc/keychain/cacerts-added"
-    };
-    /** Single-file CA bundles some system images ship. */
-    private static final String[] CA_FILES = {
-            "/system/etc/security/cacerts.pem",
-            "/apex/com.android.conscrypt/cacerts/cacert.pem"
-    };
-    private static final String CERT_BEGIN = "-----BEGIN CERTIFICATE-----";
-    private static final String CERT_END = "-----END CERTIFICATE-----";
-    /** Rebuild the merged trust store at most once a month. */
-    private static final long CA_BUNDLE_MAX_AGE_MS = 30L * 24L * 60L * 60L * 1000L;
-    /** Endpoint used by the TLS self-test; any HTTP status proves the handshake. */
-    private static final String TLS_PROBE_URL = "https://api.deepseek.com/";
-    private static final Pattern URL_PATTERN =
-            Pattern.compile("dsh web: (https?://\\S+)");
-    private static final Pattern ANSI = Pattern.compile("\u001B\\[[0-9;?]*[A-Za-z]");
-    private static final long READY_TIMEOUT_MS = 180_000L;
+    public interface Listener {
+        void onState(State state, String message, int progressPercent);
+    }
+
+    private static final String ENGINE_ENTRY = "node_modules/@deepseek-ai/dsh/lib/bin.js";
+    private static final Pattern LOCAL_URL_PATTERN =
+            Pattern.compile("http://127\\.0\\.0\\.1:(\\d+)([^\\s\"'<>]*)");
 
     private static volatile Engine instance;
 
-    public static Engine get(Context context) {
-        Engine local = instance;
-        if (local == null) {
-            synchronized (Engine.class) {
-                local = instance;
-                if (local == null) {
-                    local = new Engine(context.getApplicationContext());
-                    instance = local;
-                }
-            }
-        }
-        return local;
-    }
-
-    private final Context app;
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
-        Thread thread = new Thread(r, "dsh-engine");
-        thread.setPriority(Thread.NORM_PRIORITY);
-        return thread;
-    });
+    private final App app;
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
-    private final AtomicInteger generation = new AtomicInteger();
-    /** Human-readable state of the trust store the engine runs with. */
-    private volatile String tlsStoreInfo = "not prepared yet";
-    /** Last line of the engine TLS self-test. */
-    private volatile String tlsProbeInfo = "not run yet";
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "dsh-engine-ctrl");
+        t.setDaemon(true);
+        return t;
+    });
 
-    private volatile State state = State.IDLE;
-    private volatile String message = "";
-    private volatile int progress = -1;
-    private volatile String url;
+    private final Object lock = new Object();
+    private volatile State state = State.STOPPED;
+    private volatile String statusMessage = "Idle";
+    private volatile int progressPercent = 0;
+    private volatile int port = 0;
+    private volatile String entryUrl;
     private volatile String error;
     private volatile Process process;
-    private volatile boolean stopping;
-    private volatile long readyAt;
+    private volatile int childPid = -1;
+    private volatile boolean stopping = false;
+    private volatile int generation = 0;
+    private volatile DshControlServer controlServer;
 
-    private Engine(Context app) {
+    private Engine(App app) {
         this.app = app;
     }
 
-    public Context context() {
-        return app;
-    }
-
-    public State state() {
-        return state;
-    }
-
-    public String message() {
-        return message;
-    }
-
-    public int progress() {
-        return progress;
-    }
-
-    public String url() {
-        return url;
-    }
-
-    public String error() {
-        return error;
-    }
-
-    public long readyAt() {
-        return readyAt;
-    }
-
-    public int port() {
-        String current = url;
-        if (current == null) return -1;
-        try {
-            return new java.net.URI(current).getPort();
-        } catch (Exception ignored) {
-            return -1;
+    public static Engine get(Context context) {
+        Engine current = instance;
+        if (current != null) return current;
+        synchronized (Engine.class) {
+            if (instance == null) {
+                Context appCtx = context.getApplicationContext();
+                App resolved = appCtx instanceof App ? (App) appCtx : App.get();
+                if (resolved == null) {
+                    throw new IllegalStateException("App instance not initialized");
+                }
+                instance = new Engine(resolved);
+            }
+            return instance;
         }
     }
 
     public void addListener(Listener listener) {
+        if (listener == null) return;
         listeners.addIfAbsent(listener);
-        State current = state;
-        String currentMessage = message;
-        int currentProgress = progress;
-        String currentUrl = url;
-        main.post(() -> {
-            listener.onState(current, currentMessage, currentProgress);
-            if (current == State.RUNNING && currentUrl != null) listener.onReady(currentUrl);
-        });
+        listener.onState(state, statusMessage, progressPercent);
     }
 
     public void removeListener(Listener listener) {
         listeners.remove(listener);
     }
 
-    /** Description of the trust store the engine was started with. */
-    public String tlsStoreInfo() {
-        return tlsStoreInfo;
+    public State state() {
+        return state;
     }
 
-    /** Result of the engine TLS self-test, or the state it is still in. */
-    public String tlsProbeInfo() {
-        return tlsProbeInfo;
+    public String statusMessage() {
+        return statusMessage;
     }
 
-    /** Start the engine unless it is already starting or running. */
-    public synchronized void start() {
-        if (state == State.EXTRACTING || state == State.STARTING || state == State.RUNNING) return;
-        int token = generation.incrementAndGet();
-        worker.execute(() -> boot(token));
+    public int progressPercent() {
+        return progressPercent;
     }
 
-    /** Stop the child process but keep the instance usable. */
-    public void stop() {
-        worker.execute(() -> {
-            generation.incrementAndGet();
-            doStop("Stopped");
-        });
+    public int port() {
+        return port;
     }
 
-    /** Stop and boot again, sequenced on the worker thread. */
-    public void restart() {
-        worker.execute(() -> {
-            int token = generation.incrementAndGet();
-            doStop("Restarting");
-            boot(token);
-        });
+    public String entryUrl() {
+        return entryUrl;
     }
 
-    /** Stop, reset the profile patch (keeping a backup), and boot again. */
-    public void enterSafeMode() {
-        worker.execute(() -> {
-            int token = generation.incrementAndGet();
-            doStop("Preparing safe mode");
-            try {
-                runSafeMode();
-            } catch (Throwable error) {
-                fail("Safe mode failed: " + describe(error), error);
-                return;
-            }
-            boot(token);
-        });
+    public String error() {
+        return error;
     }
 
-    /** Force a fresh extraction and boot. User data under dsh-home is kept. */
-    public void reinstallEngine() {
-        worker.execute(() -> {
-            int token = generation.incrementAndGet();
-            doStop("Reinstalling engine");
-            deleteRecursively(engineDir());
-            boot(token);
-        });
+    public File engineDir() {
+        return new File(app.getFilesDir(), "dsh-engine");
     }
-
-    private void boot(int token) {
-        if (token != generation.get()) return;
-        stopping = false;
-        url = null;
-        error = null;
-        try {
-            publish(State.EXTRACTING, "Unpacking the engine payload…", 0);
-            ensureEngine(token);
-            if (token != generation.get()) return;
-
-            publish(State.EXTRACTING, "Preparing your DSH home…", 100);
-            File home = homeDir();
-            mkdirs(home);
-            ProviderPresets.ensureProfile(app, home);
-
-            publish(State.STARTING, "Starting DeepSeek Harness…", -1);
-            launch(token);
-        } catch (Throwable failure) {
-            if (token == generation.get()) fail(describe(failure), failure);
-        }
-    }
-
-    private void launch(int token) throws Exception {
-        File engineDir = engineDir();
-        File node = new File(app.getApplicationInfo().nativeLibraryDir, "libnode.so");
-        File dsh = new File(engineDir, DSH_BIN);
-        if (!node.isFile()) throw new IOException("bundled Node runtime missing (" + node + ")");
-        if (!dsh.isFile()) throw new IOException("engine entry missing (" + dsh + ")");
-
-        prepareRuntimeDirs();
-        cleanupStaleNode();
-
-        File workspace = workspaceDir();
-        mkdirs(workspace);
-        File home = homeDir();
-        File tmp = new File(app.getCacheDir(), "tmp");
-        mkdirs(tmp);
-
-        List<String> command = new ArrayList<>(Arrays.asList(
-                node.getAbsolutePath(),
-                "--expose-internals",
-                dsh.getAbsolutePath(),
-                "web",
-                "--no-open",
-                "--host", "127.0.0.1",
-                "--port", "0"));
-        ProcessBuilder builder = new ProcessBuilder(command);
-        builder.directory(workspace);
-        Map<String, String> env = builder.environment();
-        env.put("DSH_HOME", home.getAbsolutePath());
-        env.put("HOME", new File(app.getFilesDir(), "home").getAbsolutePath());
-        env.put("TMPDIR", tmp.getAbsolutePath());
-        env.put("PATH", app.getApplicationInfo().nativeLibraryDir
-                + ":" + binDir().getAbsolutePath()
-                + ":/system/bin:/system/xbin:/vendor/bin");
-        env.put("LD_LIBRARY_PATH", app.getApplicationInfo().nativeLibraryDir);
-        env.put("LANG", "C.UTF-8");
-        env.put("LC_ALL", "C.UTF-8");
-        env.put("NO_COLOR", "1");
-        env.put("TERM", "dumb");
-        env.put("GIT_TERMINAL_PROMPT", "0");
-        env.put("GIT_PAGER", "cat");
-        File gitCore = new File(binDir(), "git-core");
-        if (gitCore.isDirectory()) env.put("GIT_EXEC_PATH", gitCore.getAbsolutePath());
-        File gitTemplates = new File(engineDir(), "git/templates");
-        if (gitTemplates.isDirectory()) {
-            env.put("GIT_TEMPLATE_DIR", gitTemplates.getAbsolutePath());
-        }
-        configureTlsTrust(env);
-        env.put("NODE_OPTIONS", "--max-old-space-size=" + v8HeapMb());
-        if (!Prefs.telemetry(app)) env.put("DSH_TELEMETRY_DISABLED", "1");
-        mkdirs(new File(env.get("HOME")));
-
-        LogStore.append("engine", "starting node " + NODE_VERSION + " in " + workspace);
-        long started = System.currentTimeMillis();
-        Process child = builder.start();
-        process = child;
-        writePid(child);
-        child.getOutputStream().close();
-        // Prove with the same runtime and trust store that outbound TLS works.
-        runTlsProbe(env);
-
-        Thread stdout = new Thread(() -> pump(child.getInputStream(), "stdout", token), "dsh-stdout");
-        Thread stderr = new Thread(() -> pump(child.getErrorStream(), "stderr", token), "dsh-stderr");
-        stdout.start();
-        stderr.start();
-
-        Thread waiter = new Thread(() -> {
-            int code;
-            try {
-                code = child.waitFor();
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-            if (process == child) process = null;
-            deletePid();
-            if (stopping || token != generation.get()) return;
-            if (state != State.RUNNING) {
-                fail("Engine exited before it was ready (code " + code + ").", null);
-            } else {
-                fail("Engine stopped unexpectedly (code " + code + ").", null);
-            }
-        }, "dsh-waiter");
-        waiter.start();
-
-        // A startup watchdog: a hung boot should not leave a spinner forever.
-        main.postDelayed(() -> {
-            if (token == generation.get() && state == State.STARTING) {
-                fail("The engine did not become ready within "
-                        + (READY_TIMEOUT_MS / 1000) + " seconds.", null);
-            }
-        }, READY_TIMEOUT_MS);
-
-        long ignored = started;
-    }
-
-    private void pump(InputStream stream, String name, int token) {
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(stream, StandardCharsets.UTF_8), 8192)) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                handleLine(name, line, token);
-            }
-        } catch (IOException ignored) {
-            // Stream closes when the process exits.
-        }
-    }
-
-    private void handleLine(String stream, String rawLine, int token) {
-        String line = ANSI.matcher(rawLine).replaceAll("");
-        if (line.isEmpty()) return;
-        LogStore.appendEngine(stream, line);
-        for (Listener listener : listeners) {
-            main.post(() -> listener.onLog(line));
-        }
-        if (token != generation.get() || state == State.RUNNING) return;
-        Matcher matcher = URL_PATTERN.matcher(line);
-        if (matcher.find()) {
-            String readyUrl = matcher.group(1);
-            url = readyUrl;
-            readyAt = System.currentTimeMillis();
-            publish(State.RUNNING, "Connected", 100);
-            for (Listener listener : listeners) {
-                main.post(() -> listener.onReady(readyUrl));
-            }
-        }
-    }
-
-    private void doStop(String label) {
-        stopping = true;
-        Process child = process;
-        process = null;
-        if (child != null) {
-            LogStore.append("engine", "stopping engine");
-            long pid = processPid(child);
-            killDescendants(pid);
-            child.destroy();
-            try {
-                child.waitFor();
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            }
-            if (pid > 0) {
-                try {
-                    Os.kill((int) pid, 9);
-                } catch (Exception ignored) {
-                    // Already gone.
-                }
-            }
-        }
-        killStaleDescendants();
-        deletePid();
-        url = null;
-        readyAt = 0;
-        publish(State.STOPPED, label, -1);
-    }
-
-    private void fail(String reason, Throwable failure) {
-        Process child = process;
-        process = null;
-        if (child != null) {
-            long pid = processPid(child);
-            killDescendants(pid);
-            child.destroy();
-        }
-        deletePid();
-        error = reason;
-        LogStore.append("engine", "ERROR: " + reason);
-        if (failure != null) {
-            LogStore.append("engine", android.util.Log.getStackTraceString(failure));
-        }
-        publish(State.FAILED, reason, -1);
-    }
-
-    private void publish(State next, String text, int percent) {
-        state = next;
-        message = text;
-        progress = percent;
-        if (next != State.FAILED) error = null;
-        for (Listener listener : listeners) {
-            main.post(() -> listener.onState(next, text, percent));
-        }
-    }
-
-    // ------------------------------------------------------------------ dirs
 
     public File homeDir() {
         return new File(app.getFilesDir(), "dsh-home");
     }
 
-    public File engineDir() {
-        return new File(app.getFilesDir(), "engine");
-    }
-
-    public File binDir() {
-        return new File(app.getFilesDir(), "bin");
-    }
-
     public File workspaceDir() {
-        File base = android.os.Environment.getExternalStorageDirectory();
-        if (base == null) base = new File("/storage/emulated/0");
-        File shared = new File(base, "DSH");
-        try {
-            if ((shared.isDirectory() || shared.mkdirs()) && isWritable(shared)) return shared;
-        } catch (SecurityException ignored) {
-            // Fall through to app storage.
+        if (hasAllFilesAccess()) {
+            File ext = new File(Environment.getExternalStorageDirectory(), "Documents/dsh");
+            if (ext.isDirectory() || ext.mkdirs()) {
+                return ext;
+            }
         }
-        File fallback = new File(app.getFilesDir(), "workspace");
-        try {
-            mkdirs(fallback);
-        } catch (IOException ignored) {
-            // The caller reports an unusable workspace when the engine starts.
-        }
-        LogStore.append("engine", "shared workspace unavailable, using " + fallback);
+        File fallback = new File(homeDir(), "workspace");
+        if (!fallback.isDirectory()) fallback.mkdirs();
         return fallback;
-    }
-
-    private boolean isWritable(File dir) {
-        File probe = new File(dir, ".dsh-write-probe");
-        try {
-            if (probe.isFile() && !probe.delete()) return false;
-            if (!probe.createNewFile()) return false;
-            return probe.delete();
-        } catch (IOException | SecurityException error) {
-            return false;
-        }
     }
 
     public boolean hasAllFilesAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
-            return android.os.Environment.isExternalStorageManager();
+            return Environment.isExternalStorageManager();
         }
-        return app.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        return app.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
     }
 
-    // ------------------------------------------------------------- extraction
+    public void start() {
+        executor.execute(() -> startInternal(false));
+    }
 
-    private void ensureEngine(int token) throws Exception {
-        File engine = engineDir();
-        String expected = payloadSha();
-        File marker = new File(engine, PAYLOAD_MARKER);
-        if (marker.isFile()
-                && expected.equals(readText(marker).trim())
-                && new File(engine, DSH_BIN).isFile()) {
-            LogStore.append("engine", "using extracted payload " + expected.substring(0, 12));
-            return;
-        }
-        deleteRecursively(engine);
-        mkdirs(engine);
-        long available = engine.getUsableSpace();
-        if (available < 500L * 1024 * 1024) {
-            throw new IOException(String.format(Locale.US,
-                    "Not enough free space to unpack the engine (%.0f MB available, about 600 MB needed).",
-                    available / 1048576.0));
-        }
-        long total = payloadBytes();
-        LogStore.append("engine", "extracting payload (" + total + " bytes)");
-        Process tar = new ProcessBuilder("/system/bin/tar", "-xzf", "-", "-C",
-                engine.getAbsolutePath()).redirectErrorStream(true).start();
-        Thread drain = new Thread(() -> {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    tar.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    LogStore.append("tar", line);
-                }
-            } catch (IOException ignored) {
-                // The tar process closes its output as it finishes.
-            }
-        }, "dsh-tar");
-        drain.start();
+    public void stop() {
+        executor.execute(this::stopInternal);
+    }
 
-        try (InputStream in = app.getAssets().open("dsh-engine.tar.gz");
-             OutputStream out = tar.getOutputStream()) {
-            byte[] buffer = new byte[64 * 1024];
-            long done = 0;
-            int lastPercent = -1;
-            int read;
-            while ((read = in.read(buffer)) > 0) {
-                out.write(buffer, 0, read);
-                done += read;
-                if (total > 0) {
-                    int percent = (int) Math.min(99, done * 100 / total);
-                    if (percent != lastPercent) {
-                        lastPercent = percent;
-                        publish(State.EXTRACTING,
-                                "Unpacking the engine payload… " + percent + "%", percent);
+    public void restart() {
+        executor.execute(() -> {
+            stopInternal();
+            startInternal(false);
+        });
+    }
+
+    public void enterSafeMode() {
+        executor.execute(() -> {
+            stopInternal();
+            try {
+                File profileDir = new File(homeDir(), "profiles/web");
+                File patchFile = new File(profileDir, "cordis.patch.yml");
+                if (patchFile.isFile()) {
+                    String ts = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+                    File backup = new File(profileDir, "cordis.patch.yml.bak-" + ts);
+                    if (!patchFile.renameTo(backup)) {
+                        patchFile.delete();
                     }
+                    LogStore.append("SafeMode", "Backed up cordis.patch.yml to " + backup.getName());
                 }
-                if (token != generation.get()) {
-                    tar.destroy();
+                File pkg = new File(profileDir, "package.json");
+                if (pkg.isFile()) pkg.delete();
+                ProviderPresets.ensureProfile(app, homeDir());
+            } catch (Exception e) {
+                LogStore.append("SafeMode", "Failed resetting profile: " + e.getMessage());
+            }
+            startInternal(false);
+        });
+    }
+
+    public void reinstallEngine() {
+        executor.execute(() -> {
+            stopInternal();
+            updateState(State.PREPARING, "Clearing unpacked engine…", 2, 0, null, null);
+            try {
+                deleteRecursively(engineDir());
+                deleteRecursively(new File(app.getCodeCacheDir(), "node-compile-cache"));
+            } catch (Exception e) {
+                LogStore.append("Engine", "Cleanup warning: " + e.getMessage());
+            }
+            startInternal(true);
+        });
+    }
+
+    private void startInternal(boolean forceExtract) {
+        synchronized (lock) {
+            if (state == State.RUNNING || state == State.STARTING || state == State.PREPARING) {
+                if (process != null && isAlive(process)) {
                     return;
                 }
             }
-        } catch (IOException brokenPipe) {
-            // tar exits early on a corrupt archive; waitFor reports the code.
-            LogStore.append("engine", "payload pipe closed: " + brokenPipe.getMessage());
+            stopping = false;
+            generation++;
         }
-        int code = tar.waitFor();
-        drain.join(2000);
-        if (code != 0) {
-            throw new IOException("engine extraction failed (tar exit " + code + ")");
-        }
-        if (!new File(engine, DSH_BIN).isFile()) {
-            throw new IOException("engine extraction produced an incomplete payload");
-        }
-        writeText(marker, expected);
-        writeSafeModeScript(engine);
-        LogStore.append("engine", "payload extracted");
-    }
+        int myGen = generation;
 
-    private void writeSafeModeScript(File engine) throws IOException {
-        String script = "import { sanitizeProfile } from '@deepseek-ai/dsh-app-boot'\n"
-                + "import { PROFILE_TEMPLATES } from '@deepseek-ai/dsh-official-bundles'\n"
-                + "const dir = process.argv[2]\n"
-                + "const backup = sanitizeProfile('dsh', dir, PROFILE_TEMPLATES.web.bundles)\n"
-                + "console.log(backup ? `safe-mode: saved ${backup}` : 'safe-mode: no patch file')\n";
-        // This script must live inside the dsh package: the production payload is
-        // an isolated pnpm tree, and bare imports only resolve from there.
-        File file = new File(engine, SAFE_MODE_SCRIPT);
-        writeText(file, script);
-    }
+        EngineService.start(app);
 
-    private void runSafeMode() throws Exception {
-        File engine = engineDir();
-        File node = new File(app.getApplicationInfo().nativeLibraryDir, "libnode.so");
-        File script = new File(engine, SAFE_MODE_SCRIPT);
-        if (!script.isFile()) writeSafeModeScript(engine);
-        File profile = new File(homeDir(), "profiles/web");
-        LogStore.append("engine", "entering safe mode for " + profile);
-        Process process = new ProcessBuilder(
-                node.getAbsolutePath(), "--expose-internals", script.getAbsolutePath(),
-                profile.getAbsolutePath())
-                .directory(engine)
-                .redirectErrorStream(true)
-                .start();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                process.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) LogStore.append("safe-mode", line);
-        }
-        int code = process.waitFor();
-        if (code != 0) throw new IOException("safe mode exited with code " + code);
-        if (profile.isDirectory() && !new File(profile, "cordis.patch.yml").isFile()) {
-            writeText(new File(profile, "cordis.patch.yml"), "[]\n");
-        }
-    }
-
-    private String payloadSha() throws Exception {
-        JSONObject manifest = new JSONObject(readAsset("dsh-engine.manifest.json"));
-        return manifest.getString("sha256");
-    }
-
-    private long payloadBytes() {
         try {
-            JSONObject manifest = new JSONObject(readAsset("dsh-engine.manifest.json"));
-            return manifest.getLong("bytes");
-        } catch (Exception ignored) {
-            return 0;
+            updateState(State.PREPARING, "Checking native Bionic engine…", 4, 0, null, null);
+            ensureExtracted(forceExtract);
+            if (myGen != generation || stopping) return;
+
+            updateState(State.PREPARING, "Configuring ARM64 tools & certificates…", 86, 0, null, null);
+            File home = homeDir();
+            if (!home.isDirectory() && !home.mkdirs()) {
+                throw new IOException("Cannot create DSH home: " + home);
+            }
+            File binDir = new File(app.getFilesDir(), "bin");
+            String nativeLibDir = app.getApplicationInfo().nativeLibraryDir;
+            int symRc = NativeBridge.nativeEnsureSymlinks(nativeLibDir, binDir.getAbsolutePath());
+            if (symRc != 0) {
+                throw new IOException("nativeEnsureSymlinks failed rc=" + symRc);
+            }
+
+            File tlsDir = new File(app.getFilesDir(), "tls");
+            if (!tlsDir.isDirectory()) tlsDir.mkdirs();
+            File caPem = new File(tlsDir, "ca-bundle.pem");
+            String caStatus = NativeBridge.nativeBuildCaBundle(caPem.getAbsolutePath());
+            LogStore.append("Native", "CA bundle: " + caStatus);
+
+            File gitTemplates = new File(home, "git-templates");
+            if (!gitTemplates.isDirectory()) {
+                copyAssetDir("git-templates", gitTemplates);
+            }
+            ProviderPresets.ensureProfile(app, home);
+            ensureAndroidInstructions(home, binDir, nativeLibDir);
+
+            DshControlServer ctl = ensureControlServer();
+
+            File compileCacheDir = new File(app.getCodeCacheDir(), "node-compile-cache");
+            if (!compileCacheDir.isDirectory()) compileCacheDir.mkdirs();
+            File tmpDir = new File(app.getCacheDir(), "tmp");
+            if (!tmpDir.isDirectory()) tmpDir.mkdirs();
+            File workDir = workspaceDir();
+
+            int heapMb = NativeBridge.nativeRecommendedHeapMb();
+            int uvThreads = NativeBridge.nativeRecommendedThreadPoolSize();
+            String hwSummary = NativeBridge.nativeHardwareSummary();
+            LogStore.append("Native", "Hardware: " + hwSummary);
+
+            updateState(State.STARTING, "Booting Node.js 26 + DSH 0.2.3-alpha.3…", 92, 0, null, null);
+
+            File nodeExe = new File(nativeLibDir, "libnode.so");
+            File binJs = new File(engineDir(), ENGINE_ENTRY);
+            if (!nodeExe.isFile()) throw new IOException("Missing " + nodeExe);
+            if (!binJs.isFile()) throw new IOException("Missing " + binJs);
+
+            ProcessBuilder pb = new ProcessBuilder(
+                    nodeExe.getAbsolutePath(),
+                    "--max-old-space-size=" + heapMb,
+                    "--no-warnings",
+                    binJs.getAbsolutePath(),
+                    "web",
+                    "--no-open",
+                    "--host", "127.0.0.1",
+                    "--port", "0"
+            );
+            pb.directory(workDir);
+
+            Map<String, String> env = pb.environment();
+            env.put("HOME", home.getAbsolutePath());
+            env.put("DSH_HOME", home.getAbsolutePath());
+            env.put("XDG_CONFIG_HOME", new File(home, ".config").getAbsolutePath());
+            env.put("XDG_DATA_HOME", new File(home, ".local/share").getAbsolutePath());
+            env.put("XDG_CACHE_HOME", app.getCacheDir().getAbsolutePath());
+            env.put("DSH_NATIVE_LIB_DIR", nativeLibDir);
+            env.put("DSH_RG_PATH", new File(nativeLibDir, "librg.so").getAbsolutePath());
+            env.put("DSH_BASH_BIN", new File(binDir, "bash").getAbsolutePath());
+            env.put("DSH_SH_BIN", "/system/bin/sh");
+            env.put("DSH_DEFAULT_WORKSPACE", workDir.getAbsolutePath());
+            env.put("DSH_DOCUMENTS_DIR", workDir.getAbsolutePath());
+            env.put("LD_LIBRARY_PATH", nativeLibDir);
+
+            String sysPath = env.get("PATH");
+            env.put("PATH", binDir.getAbsolutePath() + ":" + nativeLibDir
+                    + (sysPath != null && !sysPath.isEmpty() ? ":" + sysPath : ":/system/bin"));
+            env.put("GIT_EXEC_PATH", new File(binDir, "git-core").getAbsolutePath());
+            env.put("GIT_TEMPLATE_DIR", gitTemplates.getAbsolutePath());
+            env.put("GIT_CONFIG_NOSYSTEM", "1");
+            env.put("SHELL", new File(binDir, "bash").getAbsolutePath());
+            env.put("TMPDIR", tmpDir.getAbsolutePath());
+            env.put("TMP", tmpDir.getAbsolutePath());
+            env.put("TEMP", tmpDir.getAbsolutePath());
+            env.put("NODE_COMPILE_CACHE", compileCacheDir.getAbsolutePath());
+            env.put("UV_THREADPOOL_SIZE", String.valueOf(uvThreads));
+            env.put("TERM", "xterm-256color");
+            env.put("COLORTERM", "truecolor");
+            env.put("LANG", "en_US.UTF-8");
+            if (caPem.isFile() && caPem.length() > 0) {
+                env.put("NODE_EXTRA_CA_CERTS", caPem.getAbsolutePath());
+                env.put("SSL_CERT_FILE", caPem.getAbsolutePath());
+            }
+            boolean unrestricted = Prefs.unrestricted(app);
+            env.put("DSH_PERMISSION_MODE", unrestricted ? "danger-full-access" : "workspace-write");
+            env.put("DSH_ANDROID_UNRESTRICTED", unrestricted ? "1" : "0");
+            env.put("ANDROID_ADB_SERVER_PORT", "5037");
+            env.put("DSH_CTL_BIN", new File(binDir, "dsh-ctl").getAbsolutePath());
+            if (ctl != null && ctl.baseUrl() != null) {
+                env.put("DSH_ANDROID_CTL_URL", ctl.baseUrl());
+                env.put("DSH_ANDROID_CTL_TOKEN", ctl.token());
+            }
+            if (!Prefs.telemetry(app)) {
+                env.put("DSH_TELEMETRY_DISABLED", "1");
+                env.put("DO_NOT_TRACK", "1");
+            } else {
+                env.remove("DSH_TELEMETRY_DISABLED");
+                env.remove("DO_NOT_TRACK");
+            }
+
+            Process launched = pb.start();
+            synchronized (lock) {
+                if (myGen != generation || stopping) {
+                    launched.destroyForcibly();
+                    return;
+                }
+                this.process = launched;
+                this.childPid = extractPid(launched);
+            }
+            LogStore.append("Engine", "Spawned libnode.so pid=" + childPid + " heap=" + heapMb + "M");
+
+            final StringBuilder lastStderr = new StringBuilder();
+            startStreamReader(launched.getInputStream(), "stdout", myGen, lastStderr);
+            startStreamReader(launched.getErrorStream(), "stderr", myGen, lastStderr);
+
+            Thread watcher = new Thread(() -> {
+                try {
+                    int code = launched.waitFor();
+                    synchronized (lock) {
+                        if (myGen != generation) return;
+                        this.process = null;
+                        this.childPid = -1;
+                        if (stopping) {
+                            updateState(State.STOPPED, "Stopped", 0, 0, null, null);
+                            return;
+                        }
+                    }
+                    String detail = lastStderr.toString().trim();
+                    if (detail.isEmpty()) detail = "Engine exited with status " + code;
+                    LogStore.append("Engine", "Exited unexpectedly rc=" + code + " (" + detail + ")");
+                    updateState(State.FAILED, "Engine stopped (" + code + ")", 0, 0, null, detail);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "dsh-proc-watch-" + myGen);
+            watcher.setDaemon(true);
+            watcher.start();
+        } catch (Exception e) {
+            LogStore.append("Engine", "Startup failure: " + e);
+            updateState(State.FAILED, "Startup failed", 0, 0, null,
+                    e.getMessage() != null ? e.getMessage() : e.toString());
         }
     }
 
-    private String readAsset(String name) throws IOException {
-        try (InputStream in = app.getAssets().open(name);
-             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+    private void startStreamReader(InputStream in, String tag, int myGen, StringBuilder lastStderr) {
+        Thread t = new Thread(() -> {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if ("stderr".equals(tag)) {
+                        String trimmed = line.trim();
+                        if (!trimmed.isEmpty()) {
+                            synchronized (lastStderr) {
+                                lastStderr.setLength(0);
+                                lastStderr.append(trimmed.length() > 200
+                                        ? trimmed.substring(0, 200)
+                                        : trimmed);
+                            }
+                        }
+                    }
+                    LogStore.appendEngine(tag, redactTokens(line));
+                    if (myGen != generation || stopping) continue;
+
+                    Matcher m = LOCAL_URL_PATTERN.matcher(line);
+                    if (m.find()) {
+                        int foundPort = Integer.parseInt(m.group(1));
+                        String suffix = m.group(2) != null ? m.group(2) : "";
+                        String foundUrl = "http://127.0.0.1:" + foundPort + suffix;
+                        boolean hasToken = foundUrl.contains("token=");
+                        if (hasToken || this.entryUrl == null) {
+                            waitForPortReady(foundPort);
+                            if (myGen == generation && !stopping) {
+                                updateState(State.RUNNING,
+                                        "Ready on port " + foundPort,
+                                        100, foundPort, foundUrl, null);
+                            }
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }, "dsh-" + tag + "-" + myGen);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void waitForPortReady(int targetPort) {
+        for (int i = 0; i < 20; i++) {
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress("127.0.0.1", targetPort), 150);
+                return;
+            } catch (IOException ignored) {
+                try {
+                    Thread.sleep(40);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    private void stopInternal() {
+        Process proc;
+        int pid;
+        synchronized (lock) {
+            stopping = true;
+            generation++;
+            proc = this.process;
+            pid = this.childPid;
+            this.process = null;
+            this.childPid = -1;
+        }
+        if (proc != null) {
+            if (pid > 1) {
+                NativeBridge.nativeKillProcessGroup(pid, 15);
+            }
+            proc.destroy();
+            try {
+                if (!proc.waitFor(2000, TimeUnit.MILLISECONDS)) {
+                    if (pid > 1) {
+                        NativeBridge.nativeKillProcessGroup(pid, 9);
+                    }
+                    proc.destroyForcibly();
+                    proc.waitFor(1000, TimeUnit.MILLISECONDS);
+                }
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        updateState(State.STOPPED, "Stopped", 0, 0, null, null);
+        EngineService.stop(app);
+    }
+
+    private void updateState(State newState, String message, int pct,
+                             int newPort, String newUrl, String err) {
+        this.state = newState;
+        this.statusMessage = message;
+        this.progressPercent = pct;
+        if (newPort > 0 || newState == State.STOPPED || newState == State.FAILED) {
+            this.port = newPort;
+            this.entryUrl = newUrl;
+        }
+        this.error = err;
+        for (Listener l : listeners) {
+            l.onState(newState, message, pct);
+        }
+    }
+
+    private void ensureExtracted(boolean forceExtract) throws Exception {
+        String manifestJson = readAssetText("dsh-engine.manifest.json");
+        JSONObject manifest = new JSONObject(manifestJson);
+        String expectedSha = manifest.getString("sha256");
+        long totalEntries = Math.max(1L, manifest.optLong("entries", 38000L));
+
+        File dest = engineDir();
+        File stamp = new File(dest, ".installed-manifest.json");
+        File bin = new File(dest, ENGINE_ENTRY);
+        if (!forceExtract && stamp.isFile() && bin.isFile()) {
+            String installedText = readFileText(stamp);
+            if (installedText != null && installedText.contains(expectedSha)) {
+                updateState(State.PREPARING, "Engine verified", 82, 0, null, null);
+                return;
+            }
+        }
+
+        File staging = new File(app.getFilesDir(), "dsh-engine.staging");
+        if (staging.exists()) {
+            deleteRecursively(staging);
+        }
+        if (!staging.mkdirs()) {
+            throw new IOException("Cannot create engine staging directory: " + staging);
+        }
+
+        LogStore.append("Engine", "Extracting bundled DSH engine (" + manifest.optString("version") + ")…");
+        extractTarGzFromAsset("dsh-engine.tar.gz", staging, totalEntries);
+
+        writeText(new File(staging, ".installed-manifest.json"), manifestJson);
+
+        File backup = new File(app.getFilesDir(), "dsh-engine.old");
+        if (backup.exists()) deleteRecursively(backup);
+        if (dest.exists() && !dest.renameTo(backup)) {
+            deleteRecursively(dest);
+        }
+        if (!staging.renameTo(dest)) {
+            throw new IOException("Failed promoting staged engine directory");
+        }
+        if (backup.exists()) {
+            deleteRecursively(backup);
+        }
+    }
+
+    private void extractTarGzFromAsset(String assetName, File destRoot, long totalEntries) throws Exception {
+        String rootPrefix = destRoot.getCanonicalPath() + File.separator;
+        byte[] header = new byte[512];
+        byte[] copyBuf = new byte[32768];
+        String nextLongName = null;
+        String nextLongLink = null;
+        Map<String, String> globalPax = new HashMap<>();
+        Map<String, String> nextPax = null;
+        long count = 0;
+        int lastReportedPct = 4;
+
+        try (InputStream assetIn = app.getAssets().open(assetName);
+             BufferedInputStream bufIn = new BufferedInputStream(assetIn, 65536);
+             GZIPInputStream gzIn = new GZIPInputStream(bufIn, 65536)) {
+
+            while (readFully(gzIn, header, 512)) {
+                if (isAllZero(header)) {
+                    break;
+                }
+                int type = header[156] & 0xFF;
+                long size = parseTarNumber(header, 124, 12);
+                int mode = (int) parseTarNumber(header, 100, 8);
+
+                if (type == 'L' || type == 'K') {
+                    byte[] longData = readBytesExact(gzIn, size);
+                    skipPadding(gzIn, size);
+                    int len = longData.length;
+                    while (len > 0 && longData[len - 1] == 0) len--;
+                    String str = new String(longData, 0, len, StandardCharsets.UTF_8);
+                    if (type == 'L') nextLongName = str;
+                    else nextLongLink = str;
+                    continue;
+                }
+
+                if (type == 'x' || type == 'g') {
+                    byte[] paxBytes = readBytesExact(gzIn, size);
+                    skipPadding(gzIn, size);
+                    Map<String, String> parsed = parsePaxRecords(paxBytes);
+                    if (type == 'g') globalPax.putAll(parsed);
+                    else nextPax = parsed;
+                    continue;
+                }
+
+                String name = nextLongName;
+                if (name == null && nextPax != null) name = nextPax.get("path");
+                if (name == null) {
+                    String prefix = readTarString(header, 345, 155);
+                    String rawName = readTarString(header, 0, 100);
+                    name = prefix.isEmpty() ? rawName : (prefix + "/" + rawName);
+                }
+
+                String linkName = nextLongLink;
+                if (linkName == null && nextPax != null) linkName = nextPax.get("linkpath");
+                if (linkName == null) {
+                    linkName = readTarString(header, 157, 100);
+                }
+
+                if (nextPax != null && nextPax.containsKey("size")) {
+                    try {
+                        size = Long.parseLong(nextPax.get("size"));
+                    } catch (NumberFormatException ignored) {
+                    }
+                } else if (globalPax.containsKey("size")) {
+                    try {
+                        size = Long.parseLong(globalPax.get("size"));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+
+                nextLongName = null;
+                nextLongLink = null;
+                nextPax = null;
+
+                while (name.startsWith("./")) name = name.substring(2);
+                while (name.startsWith("/")) name = name.substring(1);
+                if (name.isEmpty() || ".".equals(name)) {
+                    skipFully(gzIn, size);
+                    skipPadding(gzIn, size);
+                    continue;
+                }
+
+                File targetFile = safeLexicalResolve(destRoot, rootPrefix, name);
+                if (type == '5') {
+                    if (!targetFile.isDirectory() && !targetFile.mkdirs()) {
+                        throw new IOException("mkdir failed: " + targetFile);
+                    }
+                    skipFully(gzIn, size);
+                    skipPadding(gzIn, size);
+                } else if (type == '2') {
+                    ensureParent(targetFile);
+                    removeIfExists(targetFile);
+                    Os.symlink(linkName, targetFile.getAbsolutePath());
+                    skipFully(gzIn, size);
+                    skipPadding(gzIn, size);
+                } else if (type == '1') {
+                    ensureParent(targetFile);
+                    removeIfExists(targetFile);
+                    String cleanTarget = linkName;
+                    while (cleanTarget.startsWith("./")) cleanTarget = cleanTarget.substring(2);
+                    while (cleanTarget.startsWith("/")) cleanTarget = cleanTarget.substring(1);
+                    File linkedSrc = safeLexicalResolve(destRoot, rootPrefix, cleanTarget);
+                    Os.link(linkedSrc.getAbsolutePath(), targetFile.getAbsolutePath());
+                    skipFully(gzIn, size);
+                    skipPadding(gzIn, size);
+                } else if (type == '0' || type == 0) {
+                    ensureParent(targetFile);
+                    removeIfExists(targetFile);
+                    try (FileOutputStream fos = new FileOutputStream(targetFile);
+                         BufferedOutputStream bos = new BufferedOutputStream(fos, 32768)) {
+                        long rem = size;
+                        while (rem > 0) {
+                            int chunk = (int) Math.min(copyBuf.length, rem);
+                            int n = gzIn.read(copyBuf, 0, chunk);
+                            if (n < 0) throw new IOException("Unexpected EOF in tar stream");
+                            bos.write(copyBuf, 0, n);
+                            rem -= n;
+                        }
+                    }
+                    skipPadding(gzIn, size);
+                    if ((mode & 0111) != 0) {
+                        Os.chmod(targetFile.getAbsolutePath(), mode & 07777);
+                    }
+                } else {
+                    skipFully(gzIn, size);
+                    skipPadding(gzIn, size);
+                }
+
+                count++;
+                if ((count & 511) == 0) {
+                    int pct = (int) Math.min(82, 5 + (count * 77) / totalEntries);
+                    if (pct > lastReportedPct) {
+                        lastReportedPct = pct;
+                        updateState(State.PREPARING,
+                                "Unpacking DeepSeek Harness (" + pct + "%)…",
+                                pct, 0, null, null);
+                    }
+                }
+            }
+        }
+    }
+
+    private static File safeLexicalResolve(File root, String rootPrefix, String relPath) throws IOException {
+        String[] parts = relPath.split("/");
+        java.util.ArrayList<String> clean = new java.util.ArrayList<>(parts.length);
+        for (String p : parts) {
+            if (p.isEmpty() || ".".equals(p)) continue;
+            if ("..".equals(p)) {
+                if (clean.isEmpty()) throw new IOException("Tar path escapes root: " + relPath);
+                clean.remove(clean.size() - 1);
+            } else {
+                clean.add(p);
+            }
+        }
+        File cur = root;
+        for (String seg : clean) {
+            cur = new File(cur, seg);
+        }
+        String joined = cur.getAbsolutePath();
+        if (!joined.equals(root.getAbsolutePath()) && !joined.startsWith(rootPrefix)) {
+            throw new IOException("Tar path escape blocked: " + relPath);
+        }
+        return cur;
+    }
+
+    private static void ensureParent(File file) throws IOException {
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("mkdirs failed: " + parent);
+        }
+    }
+
+    private static void removeIfExists(File f) {
+        try {
+            Os.lstat(f.getAbsolutePath());
+            f.delete();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean readFully(InputStream in, byte[] buf, int len) throws IOException {
+        int off = 0;
+        while (off < len) {
+            int n = in.read(buf, off, len - off);
+            if (n < 0) return false;
+            off += n;
+        }
+        return true;
+    }
+
+    private static byte[] readBytesExact(InputStream in, long len) throws IOException {
+        if (len > 4 * 1024 * 1024) throw new IOException("Oversized tar metadata block: " + len);
+        byte[] out = new byte[(int) len];
+        if (!readFully(in, out, (int) len)) throw new IOException("Unexpected EOF reading tar metadata");
+        return out;
+    }
+
+    private static void skipFully(InputStream in, long bytes) throws IOException {
+        long rem = bytes;
+        byte[] scratch = new byte[4096];
+        while (rem > 0) {
+            int n = in.read(scratch, 0, (int) Math.min(scratch.length, rem));
+            if (n < 0) throw new IOException("Unexpected EOF skipping tar payload");
+            rem -= n;
+        }
+    }
+
+    private static void skipPadding(InputStream in, long size) throws IOException {
+        long rem = size & 511L;
+        if (rem != 0) skipFully(in, 512L - rem);
+    }
+
+    private static boolean isAllZero(byte[] block) {
+        for (byte b : block) {
+            if (b != 0) return false;
+        }
+        return true;
+    }
+
+    private static long parseTarNumber(byte[] buf, int off, int len) {
+        if ((buf[off] & 0x80) != 0) {
+            long val = 0;
+            for (int i = 1; i < len; i++) {
+                val = (val << 8) | (buf[off + i] & 0xFFL);
+            }
+            return val;
+        }
+        long val = 0;
+        for (int i = off; i < off + len; i++) {
+            byte b = buf[i];
+            if (b == 0 || b == ' ') {
+                if (val == 0) continue;
+                break;
+            }
+            if (b >= '0' && b <= '7') {
+                val = (val << 3) + (b - '0');
+            }
+        }
+        return val;
+    }
+
+    private static String readTarString(byte[] buf, int off, int len) {
+        int end = off;
+        int limit = off + len;
+        while (end < limit && buf[end] != 0) end++;
+        return new String(buf, off, end - off, StandardCharsets.UTF_8);
+    }
+
+    private static Map<String, String> parsePaxRecords(byte[] data) {
+        Map<String, String> map = new HashMap<>();
+        int i = 0;
+        while (i < data.length) {
+            int sp = i;
+            while (sp < data.length && data[sp] != ' ') sp++;
+            if (sp >= data.length) break;
+            int recLen;
+            try {
+                recLen = Integer.parseInt(new String(data, i, sp - i, StandardCharsets.US_ASCII));
+            } catch (NumberFormatException e) {
+                break;
+            }
+            if (recLen <= 0 || i + recLen > data.length) break;
+            int eq = sp + 1;
+            int end = i + recLen;
+            while (eq < end && data[eq] != '=') eq++;
+            if (eq < end) {
+                int valEnd = end;
+                if (valEnd > eq + 1 && data[valEnd - 1] == '\n') valEnd--;
+                String k = new String(data, sp + 1, eq - (sp + 1), StandardCharsets.UTF_8);
+                String v = new String(data, eq + 1, valEnd - (eq + 1), StandardCharsets.UTF_8);
+                map.put(k, v);
+            }
+            i += recLen;
+        }
+        return map;
+    }
+
+    private static void deleteRecursively(File target) {
+        if (target == null) return;
+        try {
+            StructStat st = Os.lstat(target.getAbsolutePath());
+            if (!OsConstants.S_ISLNK(st.st_mode) && OsConstants.S_ISDIR(st.st_mode)) {
+                File[] children = target.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        deleteRecursively(child);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Proceed to delete attempt
+        }
+        target.delete();
+    }
+
+    private void copyAssetDir(String assetPath, File outDir) throws IOException {
+        AssetManager am = app.getAssets();
+        String[] children = am.list(assetPath);
+        if (children == null || children.length == 0) {
+            ensureParent(outDir);
+            try (InputStream in = am.open(assetPath);
+                 FileOutputStream out = new FileOutputStream(outDir)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+            }
+            return;
+        }
+        if (!outDir.isDirectory()) outDir.mkdirs();
+        for (String name : children) {
+            copyAssetDir(assetPath + "/" + name, new File(outDir, name));
+        }
+    }
+
+    private String readAssetText(String path) throws IOException {
+        try (InputStream in = app.getAssets().open(path);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
             return new String(out.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 
-    // ---------------------------------------------------------------- runtime
-
-    private void prepareRuntimeDirs() throws Exception {
-        mkdirs(homeDir());
-        mkdirs(binDir());
-        mkdirs(new File(app.getFilesDir(), "home"));
-        mkdirs(new File(app.getCacheDir(), "tmp"));
-        String nativeDir = app.getApplicationInfo().nativeLibraryDir;
-
-        link("node", new File(nativeDir, "libnode.so"));
-        File bash = new File(nativeDir, "libbash.so");
-        link("bash", bash.isFile() ? bash : new File("/system/bin/sh"));
-        link("sh", new File("/system/bin/sh"));
-        File git = new File(nativeDir, "libgit.so");
-        if (git.isFile()) {
-            link("git", git);
-            // Git execs its transport/transport helpers from GIT_EXEC_PATH. The
-            // helpers are native APK libraries, exposed to git through symlinks.
-            File gitCore = new File(binDir(), "git-core");
-            mkdirs(gitCore);
-            File remoteHttp = new File(nativeDir, "libgit-remote-http.so");
-            linkTo(gitCore, "git-remote-http", remoteHttp);
-            linkTo(gitCore, "git-remote-https", remoteHttp);
-            linkTo(gitCore, "git-upload-pack", git);
-            linkTo(gitCore, "git-receive-pack", git);
-            linkTo(gitCore, "git-upload-archive", git);
-        }
-        seedGitConfig();
-    }
-
-    /** A persistent global config; never overwrites a user-edited file. */
-    private void seedGitConfig() {
-        File config = new File(app.getFilesDir(), "home/.gitconfig");
-        if (config.isFile()) return;
-        try {
-            writeText(config, "[safe]\n"
-                    + "\tdirectory = *\n"
-                    + "[init]\n"
-                    + "\tdefaultBranch = main\n"
-                    + "[core]\n"
-                    + "\tpager = cat\n");
-        } catch (IOException error) {
-            LogStore.append("engine", "cannot seed git config: " + error.getMessage());
-        }
-    }
-
-    private void link(String name, File target) {
-        linkTo(binDir(), name, target);
-    }
-
-    private void linkTo(File dir, String name, File target) {
-        File link = new File(dir, name);
-        if (!target.isFile() && !target.exists()) return;
-        try {
-            if (link.exists() || link.isFile()) link.delete();
-            Os.symlink(target.getAbsolutePath(), link.getAbsolutePath());
-        } catch (Exception error) {
-            LogStore.append("engine", "cannot link " + name + ": " + error.getMessage());
-        }
-    }
-
-    private File pidFile() {
-        return new File(app.getFilesDir(), "engine.pid");
-    }
-
-    private void writePid(Process child) {
-        try {
-            long pid = processPid(child);
-            if (pid > 0) writeText(pidFile(), Long.toString(pid));
-        } catch (Exception ignored) {
-            // PID cleanup is best-effort.
-        }
-    }
-
-    private long processPid(Process child) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            try {
-                return child.pid();
-            } catch (Throwable ignored) {
-                // fall through to reflection
-            }
-        }
-        try {
-            java.lang.reflect.Field field = child.getClass().getDeclaredField("pid");
-            field.setAccessible(true);
-            Object value = field.get(child);
-            if (value instanceof Number) return ((Number) value).longValue();
-        } catch (Throwable ignored) {
-            // no pid available
-        }
-        return -1;
-    }
-
-    private void deletePid() {
-        File file = pidFile();
-        if (file.isFile() && !file.delete()) LogStore.append("engine", "cannot delete pid file");
-    }
-
-    private void cleanupStaleNode() {
-        File file = pidFile();
-        if (!file.isFile()) return;
-        try {
-            int pid = Integer.parseInt(readText(file).trim());
-            LogStore.append("engine", "checking stale node pid " + pid);
-            String cmdline = readProc(pid, "cmdline");
-            String exe = readProc(pid, "exe");
-            if (cmdline.contains("libnode.so") || exe.contains("libnode.so")) {
-                LogStore.append("engine", "killing stale node pid " + pid);
-                killDescendants(pid);
-                Os.kill(pid, 9);
-            }
-            deletePid();
-        } catch (Exception error) {
-            LogStore.append("engine", "stale pid check failed: " + error.getMessage());
-            deletePid();
-        }
-    }
-
-    /** Kill any descendants still holding the engine directory open. */
-    private void killStaleDescendants() {
-        File proc = new File("/proc");
-        File[] entries = proc.listFiles();
-        if (entries == null) return;
-        String enginePath = engineDir().getAbsolutePath();
-        for (File entry : entries) {
-            if (!entry.isDirectory()) continue;
-            String name = entry.getName();
-            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
-            try {
-                int pid = Integer.parseInt(name);
-                if (pid == android.os.Process.myPid()) continue;
-                String cmdline = readProc(pid, "cmdline").replace('\0', ' ');
-                if (!cmdline.contains(enginePath) && !cmdline.contains("libnode.so")) continue;
-                LogStore.append("engine", "killing leftover pid " + pid);
-                killDescendants(pid);
-                Os.kill(pid, 9);
-            } catch (Exception ignored) {
-                // The process vanished or is not ours.
-            }
-        }
-    }
-
-    /**
-     * Node spawns bash, git and session helpers. Android does not reap the
-     * whole tree when the parent is destroyed, so walk /proc and kill it.
-     */
-    private void killDescendants(long pid) {
-        if (pid <= 0) return;
-        for (long child : childPids(pid)) {
-            killDescendants(child);
-            try {
-                Os.kill((int) child, 9);
-            } catch (Exception ignored) {
-                // Already gone.
-            }
-        }
-    }
-
-    private List<Long> childPids(long pid) {
-        List<Long> result = new ArrayList<>();
-        String children = readProc((int) pid, "task/" + pid + "/children").trim();
-        if (!children.isEmpty()) {
-            for (String part : children.split("\\s+")) {
-                try {
-                    result.add(Long.parseLong(part));
-                } catch (NumberFormatException ignored) {
-                    // Ignore malformed entries.
-                }
-            }
-            return result;
-        }
-        // Fallback for kernels that hide task/<pid>/children.
-        File[] entries = new File("/proc").listFiles();
-        if (entries == null) return result;
-        for (File entry : entries) {
-            if (!entry.isDirectory()) continue;
-            String name = entry.getName();
-            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
-            try {
-                String stat = readProc(Integer.parseInt(name), "stat");
-                int close = stat.lastIndexOf(')');
-                if (close < 0) continue;
-                String[] fields = stat.substring(close + 2).split(" ");
-                if (fields.length < 2) continue;
-                if (Long.parseLong(fields[1]) == pid) result.add(Long.parseLong(name));
-            } catch (Exception ignored) {
-                // Process vanished between listing and reading.
-            }
-        }
-        return result;
-    }
-
-    private String readProc(int pid, String name) {
-        File file = new File("/proc/" + pid + "/" + name);
-        try {
-            byte[] data = new byte[4096];
-            try (FileInputStream in = new FileInputStream(file)) {
-                int read = in.read(data);
-                if (read <= 0) return "";
-                return new String(data, 0, read, StandardCharsets.UTF_8);
-            }
+    private static String readFileText(File f) {
+        try (FileInputStream in = new FileInputStream(f);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
         } catch (IOException ignored) {
-            return "";
+            return null;
         }
     }
 
-    private boolean isLowRam() {
-        android.app.ActivityManager manager =
-                (android.app.ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
-        return manager != null && manager.isLowRamDevice();
-    }
-
-    /**
-     * Node/OpenSSL and Git need a trust store for outbound HTTPS.
-     *
-     * <p>The bundled Node has no embedded CA list (it was built for a host whose
-     * OpenSSL looks for {@code /etc/tls/cert.pem}), so every outbound request
-     * fails certificate verification with {@code UNABLE_TO_GET_ISSUER_CERT_LOCALLY}
-     * unless the runtime is pointed at a trust store. Android keeps its system
-     * roots as individual PEM files, and this build only honours a single PEM
-     * file through {@code SSL_CERT_FILE} / {@code NODE_EXTRA_CA_CERTS}; a
-     * directory hint such as {@code SSL_CERT_DIR} alone is ignored.
-     *
-     * <p>So the app merges every readable CA source on the device into one PEM
-     * bundle and points the engine at that file. This is what makes DeepSeek
-     * account sign-in (and every provider request) work on a real phone.
-     */
-    private void configureTlsTrust(Map<String, String> env) {
-        File bundle = caBundleFile();
-        int certificates = buildCaBundle(bundle);
-        if (certificates > 0) {
-            String path = bundle.getAbsolutePath();
-            env.put("SSL_CERT_FILE", path);
-            env.put("NODE_EXTRA_CA_CERTS", path);
-            env.put("CURL_CA_BUNDLE", path);
-            env.put("GIT_SSL_CAINFO", path);
-            tlsStoreInfo = certificates + " certificates · " + path;
-            LogStore.append("tls", "trust store: " + certificates + " certificates -> " + path);
-        } else {
-            tlsStoreInfo = "no CA certificates found";
-            LogStore.append("tls", "no CA certificates found; outbound HTTPS will fail");
-        }
-        // The hashed directory is still useful for Git and for tools that read
-        // the system store directly.
-        for (String dir : CA_DIRECTORIES) {
-            File file = new File(dir);
-            if (file.isDirectory() && file.canRead()) {
-                env.putIfAbsent("SSL_CERT_DIR", dir);
-                env.putIfAbsent("GIT_SSL_CAPATH", dir);
-                break;
-            }
+    private static void writeText(File f, String content) throws IOException {
+        ensureParent(f);
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(content.getBytes(StandardCharsets.UTF_8));
         }
     }
 
-    /** Where the merged trust store is cached between runs. */
-    private File caBundleFile() {
-        File dir = new File(app.getFilesDir(), "tls");
+    private static int extractPid(Process proc) {
         try {
-            mkdirs(dir);
-        } catch (IOException error) {
-            LogStore.append("tls", "cannot create trust store directory: " + error.getMessage());
+            Field f = proc.getClass().getDeclaredField("pid");
+            f.setAccessible(true);
+            return f.getInt(proc);
+        } catch (Throwable ignored) {
+            return -1;
         }
-        return new File(dir, "ca-bundle.pem");
     }
 
-    /**
-     * Merge every readable CA source into one PEM file.
-     *
-     * @param target bundle to write
-     * @return number of certificates in the bundle, or zero when none were found
-     */
-    private int buildCaBundle(File target) {
-        List<File> sources = new ArrayList<>();
-        long newest = 0L;
-        for (String dir : CA_DIRECTORIES) {
-            File[] files = new File(dir).listFiles();
-            if (files == null) continue;
-            for (File file : files) {
-                if (!file.isFile() || !file.canRead()) continue;
-                sources.add(file);
-                newest = Math.max(newest, file.lastModified());
-            }
+    private static boolean isAlive(Process proc) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            return proc.isAlive();
         }
-        for (String path : CA_FILES) {
-            File file = new File(path);
-            if (file.isFile() && file.canRead()) {
-                sources.add(file);
-                newest = Math.max(newest, file.lastModified());
-            }
-        }
-        // A cached bundle is reused until the system store changes underneath it.
-        if (target.isFile() && target.length() > 1024L && target.lastModified() >= newest
-                && System.currentTimeMillis() - target.lastModified() < CA_BUNDLE_MAX_AGE_MS) {
-            return countCertificates(readTextQuietly(target));
-        }
-        Set<String> seen = new HashSet<>();
-        StringBuilder bundle = new StringBuilder();
-        int count = 0;
-        for (File source : sources) {
-            count = appendCertificates(bundle, seen, readTextQuietly(source), count);
-        }
-        if (count == 0) {
-            // Fall back to the Mozilla bundle shipped with the application.
-            count = appendCertificates(bundle, seen, readAssetQuietly("ca-bundle.pem"), count);
-        }
-        if (count == 0) return 0;
         try {
-            File temp = new File(target.getParentFile(), target.getName() + ".tmp");
-            writeText(temp, bundle.toString());
-            if (!temp.renameTo(target)) {
-                writeText(target, bundle.toString());
-                temp.delete();
-            }
-        } catch (IOException error) {
-            LogStore.append("tls", "cannot write trust store: " + error.getMessage());
-            return 0;
-        }
-        return count;
-    }
-
-    /** Append every not-yet-seen certificate of a PEM text to the bundle. */
-    private int appendCertificates(StringBuilder bundle, Set<String> seen, String text, int count) {
-        if (text == null || text.isEmpty()) return count;
-        int index = 0;
-        while (true) {
-            int begin = text.indexOf(CERT_BEGIN, index);
-            if (begin < 0) break;
-            int end = text.indexOf(CERT_END, begin);
-            if (end < 0) break;
-            String pem = text.substring(begin, end + CERT_END.length());
-            index = end + CERT_END.length();
-            if (!seen.add(pem)) continue;
-            bundle.append(pem).append('\n');
-            count++;
-        }
-        return count;
-    }
-
-    private int countCertificates(String text) {
-        if (text == null || text.isEmpty()) return 0;
-        int count = 0;
-        int index = text.indexOf(CERT_BEGIN);
-        while (index >= 0) {
-            count++;
-            index = text.indexOf(CERT_BEGIN, index + CERT_BEGIN.length());
-        }
-        return count;
-    }
-
-    private String readTextQuietly(File file) {
-        try {
-            return readText(file);
-        } catch (IOException error) {
-            return "";
+            proc.exitValue();
+            return false;
+        } catch (IllegalThreadStateException stillRunning) {
+            return true;
         }
     }
 
-    private String readAssetQuietly(String name) {
-        try (InputStream in = app.getAssets().open(name)) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException error) {
-            return "";
-        }
+    private static String redactTokens(String line) {
+        return line.replaceAll("token=[A-Za-z0-9._\\-]+", "token=[REDACTED]");
     }
 
-    /**
-     * Verify with the bundled Node that a real TLS handshake succeeds.
-     *
-     * <p>The result is written to the app log so a failed sign-in can be told
-     * apart from a broken trust store without attaching a debugger.
-     */
-    private void runTlsProbe(Map<String, String> engineEnv) {
-        try {
-            File script = new File(app.getFilesDir(), "tls-probe.mjs");
-            if (!script.isFile()) {
-                try (InputStream in = app.getAssets().open("tls-probe.mjs")) {
-                    writeText(script, new String(in.readAllBytes(), StandardCharsets.UTF_8));
+    private DshControlServer ensureControlServer() {
+        DshControlServer current = this.controlServer;
+        if (current != null && current.baseUrl() != null) return current;
+        synchronized (lock) {
+            if (this.controlServer == null) {
+                DshControlServer srv = new DshControlServer(app);
+                try {
+                    srv.start();
+                    this.controlServer = srv;
+                } catch (IOException e) {
+                    LogStore.append("Control", "Cannot start Android control bridge: " + e.getMessage());
                 }
             }
-            File node = new File(app.getApplicationInfo().nativeLibraryDir, "libnode.so");
-            if (!node.isFile() || !script.isFile()) return;
-            ProcessBuilder builder = new ProcessBuilder(node.getAbsolutePath(),
-                    script.getAbsolutePath(), TLS_PROBE_URL);
-            builder.environment().putAll(engineEnv);
-            builder.redirectErrorStream(true);
-            Process process = builder.start();
-            tlsProbeInfo = "running…";
-            Thread reader = new Thread(() -> {
-                try (BufferedReader in = new BufferedReader(new InputStreamReader(
-                        process.getInputStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = in.readLine()) != null) {
-                        LogStore.append("tls", line);
-                        tlsProbeInfo = line;
-                    }
-                } catch (IOException ignored) {
-                    // The probe is best-effort diagnostics.
+            return this.controlServer;
+        }
+    }
+
+    private void ensureAndroidInstructions(File home, File binDir, String nativeLibDir) {
+        try {
+            File agentsMd = new File(home, "AGENTS.md");
+            String marker = "<!-- DSH-ANDROID-ENV -->";
+            if (agentsMd.isFile()) {
+                String existing = readFileText(agentsMd);
+                if (existing == null || !existing.startsWith(marker)) {
+                    return;
                 }
-            }, "dsh-tls-probe");
-            reader.start();
-        } catch (Throwable error) {
-            LogStore.append("tls", "probe failed: " + error);
-        }
-    }
-
-    /**
-     * V8's old space tracks physical RAM rather than a binary low-RAM flag: a
-     * 4 GB phone can comfortably keep a 1 GB heap, while 2 GB phones must stay
-     * small to avoid the LMK killing the engine mid-conversation.
-     */
-    private int v8HeapMb() {
-        long total = 0;
-        android.app.ActivityManager manager =
-                (android.app.ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
-        if (manager != null) {
-            android.app.ActivityManager.MemoryInfo info =
-                    new android.app.ActivityManager.MemoryInfo();
-            manager.getMemoryInfo(info);
-            total = info.totalMem;
-        }
-        long gb = Math.round(total / 1073741824.0);
-        if (gb >= 8) return 2048;
-        if (gb >= 6) return 1536;
-        if (gb >= 4) return 1024;
-        if (gb >= 3) return 768;
-        return 512;
-    }
-
-    // ------------------------------------------------------------------- io
-
-    public static void mkdirs(File dir) throws IOException {
-        if (dir.isDirectory()) return;
-        if (!dir.mkdirs() && !dir.isDirectory()) {
-            throw new IOException("cannot create directory: " + dir);
-        }
-    }
-
-    public static void deleteRecursively(File file) {
-        if (file == null || !file.exists()) return;
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) {
-                for (File child : children) deleteRecursively(child);
             }
+            String doc = marker + "\n"
+                    + "# DSH Android Native ARM64 Environment\n\n"
+                    + "You are running natively inside Android ARM64 (Bionic ELF64, non-root) inside `"
+                    + app.getPackageName() + "`.\n\n"
+                    + "## Execution & Storage Freedom\n"
+                    + "- Default permission mode is `"
+                    + (Prefs.unrestricted(app) ? "danger-full-access" : "workspace-write")
+                    + "` (`DSH_PERMISSION_MODE`).\n"
+                    + "- Read/write across the active workspace, `/storage/emulated/0` (when all-files access is granted), `$DSH_HOME` (`"
+                    + home.getAbsolutePath() + "`), and `$TMPDIR` without container restrictions.\n"
+                    + "- On Android, native W^X prevents `execve` from writable app data dirs: run custom binaries via `node`, `qjs`, `bash`, or `sh`, OR place compiled ARM64 ELFs in `/data/local/tmp` via `dsh-ctl sys`.\n\n"
+                    + "## Native ARM64 Bionic Workstation on `$PATH` (`" + binDir.getAbsolutePath() + "`)\n"
+                    + "- **Core**: `node` (v26.14.0), `bash` (5.3), `git` (2.56 + http/https), `rg` (ripgrep), `qjs` (QuickJS)\n"
+                    + "- **Workstation**: `curl`, `sqlite3` (FTS5), `jq`, `zip`, `unzip`, `adb` (37.0.0), `xdg-open`, `open`, `dsh-ctl`\n"
+                    + "- **BusyBox 1.38 (150+ UNIX tools)**: `awk`, `sed`, `find`, `xargs`, `tar`, `gzip`, `bzip2`, `xz`, `diff`, `patch`, `ps`, `top`, `kill`, `free`, `df`, `du`, `head`, `tail`, `cut`, `sort`, `uniq`, `wc`, `tr`, `tee`, `nc`, `wget`, `httpd`, `vi`, `stat`, `readlink`, `realpath`, `base64`, `sha256sum`, `timeout`, `xxd`, `tree`\n"
+                    + "- Shared libraries directory (`LD_LIBRARY_PATH`): `" + nativeLibDir + "`\n\n"
+                    + "## Android Control & Zero-Root `uid=2000` Escalation (`dsh-ctl`)\n"
+                    + "- `dsh-ctl status` — Inspect hardware, battery, thermal, storage, Shizuku & Wireless ADB status\n"
+                    + "- `dsh-ctl notify \"<title>\" \"<body>\"` / `dsh-ctl toast \"<msg>\"` — User alerts\n"
+                    + "- `dsh-ctl open <url_or_path>` / `xdg-open <target>` — Open links/files in Android apps\n"
+                    + "- `dsh-ctl clipboard get` / `dsh-ctl clipboard set \"<text>\"` — Clipboard IPC\n"
+                    + "- `dsh-ctl speak \"<text>\"` — Android TextToSpeech\n"
+                    + "- `dsh-ctl sys \"<cmd>\"` — Execute shell command with `uid=2000(shell)` privilege (auto-routes via Shizuku or paired local Wireless ADB): run `screencap -p`, `uiautomator dump`, `input tap/swipe/text`, `pm`, `am`, `settings`, `dumpsys`, `logcat`, and access `/data/local/tmp` or `/storage/emulated/0/Android/data` without root.\n";
+            writeText(agentsMd, doc);
+        } catch (IOException ignored) {
         }
-        if (!file.delete() && file.exists()) {
-            LogStore.append("engine", "cannot delete " + file);
-        }
-    }
-
-    public static String readText(File file) throws IOException {
-        try (FileInputStream in = new FileInputStream(file)) {
-            byte[] data = new byte[(int) Math.min(Integer.MAX_VALUE, Math.max(1, file.length()))];
-            int read = in.read(data);
-            return read <= 0 ? "" : new String(data, 0, read, StandardCharsets.UTF_8);
-        }
-    }
-
-    public static void writeText(File file, String text) throws IOException {
-        File parent = file.getParentFile();
-        if (parent != null) mkdirs(parent);
-        try (FileOutputStream out = new FileOutputStream(file)) {
-            out.write(text.getBytes(StandardCharsets.UTF_8));
-        }
-    }
-
-    private static String describe(Throwable error) {
-        String text = error.getMessage();
-        if (text == null || text.isEmpty()) text = error.getClass().getSimpleName();
-        return text;
     }
 }

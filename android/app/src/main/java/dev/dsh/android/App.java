@@ -17,6 +17,7 @@ import java.util.Locale;
 public final class App extends Application {
     public static final String TAG = "DshAndroid";
     public static final String CHANNEL_ENGINE = "engine";
+    public static final String CHANNEL_AGENT = "agent";
     private static App instance;
 
     public static App get() {
@@ -64,5 +65,12 @@ public final class App extends Application {
         engine.setDescription("Keeps the on-device DeepSeek Harness engine running.");
         engine.setShowBadge(false);
         manager.createNotificationChannel(engine);
+
+        NotificationChannel agent = new NotificationChannel(
+                CHANNEL_AGENT,
+                "Agent Alerts",
+                NotificationManager.IMPORTANCE_DEFAULT);
+        agent.setDescription("Notifications sent by DeepSeek Harness agents and dsh-ctl.");
+        manager.createNotificationChannel(agent);
     }
 }

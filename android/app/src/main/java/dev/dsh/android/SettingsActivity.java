@@ -29,6 +29,7 @@ public final class SettingsActivity extends Activity implements Engine.Listener 
     private TextView engineSummary;
     private TextView allFilesSummary;
     private TextView batterySummary;
+    private TextView privilegeSummary;
     private TextView workspacePath;
 
     @Override
@@ -78,6 +79,30 @@ public final class SettingsActivity extends Activity implements Engine.Listener 
                             returnToMain();
                         }), true);
         content.addView(engineCard);
+
+        content.addView(sectionLabel("Agent Freedom & Zero-Root Control"));
+        LinearLayout privilegeCard = card();
+        privilegeSummary = addValueRow(privilegeCard, "Privilege & workstation tier", "");
+        Switch unrestricted = new Switch(this);
+        unrestricted.setChecked(Prefs.unrestricted(this));
+        unrestricted.setButtonTintList(android.content.res.ColorStateList.valueOf(
+                Ui.color(this, R.color.accent)));
+        unrestricted.setOnCheckedChangeListener((button, checked) -> {
+            Prefs.setUnrestricted(this, checked);
+            toast("Applies after restarting the engine");
+        });
+        addControlRow(privilegeCard, "Unrestricted execution",
+                "Default danger-full-access; full file & shell freedom without root", unrestricted);
+        addRow(privilegeCard, "Shizuku zero-root bridge",
+                "Authorize uid=2000 shell execution via Shizuku if running",
+                this::handleShizukuAction);
+        addRow(privilegeCard, "Pair / connect Wireless ADB",
+                "Link Android's built-in Wireless Debugging (127.0.0.1) via bundled adb",
+                this::showAdbPairDialog);
+        addRow(privilegeCard, "Test elevated shell (id)",
+                "Verify uid=2000 control through Shizuku or local ADB",
+                this::testPrivilegedShell);
+        content.addView(privilegeCard);
 
         content.addView(sectionLabel("Storage"));
         LinearLayout storageCard = card();
@@ -257,7 +282,170 @@ public final class SettingsActivity extends Activity implements Engine.Listener 
         if (allFilesSummary != null) allFilesSummary.setText(allFilesLabel());
         if (batterySummary != null) batterySummary.setText(batteryLabel());
         if (workspacePath != null) workspacePath.setText(engine.workspaceDir().getAbsolutePath());
+        updatePrivilegeSummary();
         updateEngineSummary();
+    }
+
+    private void updatePrivilegeSummary() {
+        if (privilegeSummary == null) return;
+        StringBuilder sb = new StringBuilder();
+        if (ShizukuBridge.isAlive() && ShizukuBridge.hasPermission()) {
+            sb.append("uid=").append(ShizukuBridge.serverUid()).append(" (Shizuku active)");
+        } else if (ShizukuBridge.isAlive()) {
+            sb.append("Shizuku running (tap Authorize below)");
+        } else if (!Prefs.adbTarget(this).isEmpty()) {
+            sb.append("Local ADB saved: ").append(Prefs.adbTarget(this));
+        } else if (engine.hasAllFilesAccess()) {
+            sb.append("App UID + Shared Storage (/storage/emulated/0)");
+        } else {
+            sb.append("App UID (grant Storage or pair Shizuku/ADB for uid=2000)");
+        }
+        sb.append("\nWorkstation: node · bash · git · rg · qjs · curl · jq · sqlite3 · adb · 150+ busybox tools · dsh-ctl");
+        privilegeSummary.setText(sb.toString());
+    }
+
+    private void handleShizukuAction() {
+        if (ShizukuBridge.isAlive()) {
+            if (ShizukuBridge.hasPermission()) {
+                toast("Shizuku already authorized (uid=" + ShizukuBridge.serverUid() + ")");
+                updatePrivilegeSummary();
+                return;
+            }
+            if (ShizukuBridge.requestPermission(101)) {
+                toast("Requested Shizuku authorization");
+            } else {
+                toast("Could not contact Shizuku");
+            }
+            updatePrivilegeSummary();
+            return;
+        }
+        if (ShizukuBridge.isInstalled(this)) {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(ShizukuBridge.MANAGER_PACKAGE);
+            if (launch != null) {
+                startActivity(launch);
+                toast("Start Shizuku, then return here");
+                return;
+            }
+        }
+        Ui.info(this, "Shizuku Zero-Root Privilege",
+                "Shizuku grants uid=2000(shell) control without rooting your phone.\n\n"
+                        + "Option 1: Install & start Shizuku, then tap this row again.\n"
+                        + "Option 2: Use 'Pair / connect Wireless ADB' below with Android Developer Options -> Wireless Debugging.");
+    }
+
+    private void showAdbPairDialog() {
+        android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout content = Ui.column(this);
+        int pad = Ui.dp(this, 22);
+        content.setPadding(pad, pad, pad, Ui.dp(this, 18));
+        content.setBackground(Ui.rounded(this, Ui.color(this, R.color.bg_elevated), 20));
+        content.addView(Ui.title(this, "Pair Wireless ADB"));
+        TextView hint = Ui.text(this,
+                "In Android Settings -> Developer options -> Wireless debugging:\n"
+                        + "1) Tap 'Pair device with pairing code' for Pairing Host:Port & Code.\n"
+                        + "2) Enter the main Wireless debugging Host:Port to connect.",
+                12, Ui.color(this, R.color.text_dim));
+        hint.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 12));
+        content.addView(hint);
+
+        android.widget.EditText pairEndpoint = new android.widget.EditText(this);
+        pairEndpoint.setHint("Pairing IP:port (optional if paired)");
+        pairEndpoint.setTextColor(Ui.color(this, R.color.text));
+        pairEndpoint.setHintTextColor(Ui.color(this, R.color.text_dim));
+        content.addView(pairEndpoint);
+
+        android.widget.EditText pairCode = new android.widget.EditText(this);
+        pairCode.setHint("6-digit pairing code (optional)");
+        pairCode.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        pairCode.setTextColor(Ui.color(this, R.color.text));
+        pairCode.setHintTextColor(Ui.color(this, R.color.text_dim));
+        content.addView(pairCode);
+
+        android.widget.EditText connectEndpoint = new android.widget.EditText(this);
+        connectEndpoint.setHint("Connect IP:port (e.g. 127.0.0.1:41235)");
+        String saved = Prefs.adbTarget(this);
+        if (!saved.isEmpty()) connectEndpoint.setText(saved);
+        connectEndpoint.setTextColor(Ui.color(this, R.color.text));
+        connectEndpoint.setHintTextColor(Ui.color(this, R.color.text_dim));
+        content.addView(connectEndpoint);
+
+        LinearLayout actions = Ui.row(this);
+        actions.setGravity(Gravity.END);
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ap.topMargin = Ui.dp(this, 16);
+        TextView cancel = Ui.button(this, "Cancel", false);
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        TextView connectBtn = Ui.button(this, "Pair & Connect", true);
+        connectBtn.setOnClickListener(v -> {
+            String pHost = pairEndpoint.getText().toString().trim();
+            String pCode = pairCode.getText().toString().trim();
+            String cHost = connectEndpoint.getText().toString().trim();
+            dialog.dismiss();
+            toast("Connecting ADB…");
+            new Thread(() -> {
+                StringBuilder out = new StringBuilder();
+                try {
+                    if (!pHost.isEmpty() && !pCode.isEmpty()) {
+                        out.append("Pair: ").append(AdbBridge.pair(this, pHost, pCode)).append("\n");
+                    }
+                    if (!cHost.isEmpty()) {
+                        out.append("Connect: ").append(AdbBridge.connect(this, cHost)).append("\n");
+                    }
+                    java.util.List<String> devs = AdbBridge.listOnlineDevices(this);
+                    out.append("Online devices: ").append(devs);
+                } catch (Exception e) {
+                    out.append("Error: ").append(e.getMessage());
+                }
+                String finalMsg = out.toString();
+                runOnUiThread(() -> {
+                    updatePrivilegeSummary();
+                    Ui.info(this, "Wireless ADB Result", finalMsg);
+                });
+            }, "adb-pair-ui").start();
+        });
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bp.leftMargin = Ui.dp(this, 10);
+        actions.addView(cancel);
+        actions.addView(connectBtn, bp);
+        content.addView(actions, ap);
+
+        dialog.setContentView(content);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        }
+        dialog.show();
+    }
+
+    private void testPrivilegedShell() {
+        toast("Running id via uid=2000 bridge…");
+        new Thread(() -> {
+            String title = "Zero-Root Shell Check";
+            String msg;
+            try {
+                ShizukuBridge.ExecResult res;
+                String backend;
+                if (ShizukuBridge.isAlive() && ShizukuBridge.hasPermission()) {
+                    backend = "Shizuku";
+                    res = ShizukuBridge.exec("id; getenforce; ls -d /data/local/tmp", 8000);
+                } else {
+                    backend = "Local ADB";
+                    res = AdbBridge.execShell(this, "id; getenforce; ls -d /data/local/tmp", 8000);
+                }
+                msg = "Backend: " + backend + "\nExit: " + res.exitCode
+                        + "\n\n" + res.stdout + (res.stderr.isEmpty() ? "" : "\nstderr:\n" + res.stderr);
+            } catch (Exception e) {
+                msg = "Not yet connected to Shizuku or Wireless ADB:\n" + e.getMessage()
+                        + "\n\nNormal agent execution still runs unrestricted inside your Android user sandbox.";
+            }
+            String resultMsg = msg;
+            runOnUiThread(() -> {
+                updatePrivilegeSummary();
+                Ui.info(this, title, resultMsg);
+            });
+        }, "dsh-sys-test").start();
     }
 
     private void updateEngineSummary() {
