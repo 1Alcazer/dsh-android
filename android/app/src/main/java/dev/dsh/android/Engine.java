@@ -249,6 +249,7 @@ public final class Engine {
             if (symRc != 0) {
                 throw new IOException("nativeEnsureSymlinks failed rc=" + symRc);
             }
+            ensureShellWrappers(binDir, nativeLibDir, home);
 
             File tlsDir = new File(app.getFilesDir(), "tls");
             if (!tlsDir.isDirectory()) tlsDir.mkdirs();
@@ -334,7 +335,10 @@ public final class Engine {
                 if (rzCfgDir.isDirectory() || rzCfgDir.mkdirs()) {
                     try {
                         writeText(new File(rzCfgDir, "rizinrc"),
-                                "e dir.prefix=" + engineDir().getAbsolutePath() + "\n");
+                                "e dir.prefix=" + engineDir().getAbsolutePath() + "\n"
+                                        + "e dir.tmp=" + tmpDir.getAbsolutePath() + "\n"
+                                        + "e scr.color=0\n"
+                                        + "e scr.interactive=false\n");
                     } catch (IOException ignored) {
                     }
                 }
@@ -353,7 +357,11 @@ public final class Engine {
             if (caPem.isFile() && caPem.length() > 0) {
                 env.put("NODE_EXTRA_CA_CERTS", caPem.getAbsolutePath());
                 env.put("SSL_CERT_FILE", caPem.getAbsolutePath());
+                env.put("CURL_CA_BUNDLE", caPem.getAbsolutePath());
+                env.put("GIT_SSL_CAINFO", caPem.getAbsolutePath());
             }
+            env.put("npm_config_package_import_method", "copy");
+            env.put("npm_config_store_dir", new File(home, ".pnpm-store").getAbsolutePath());
             boolean unrestricted = Prefs.unrestricted(app);
             env.put("DSH_PERMISSION_MODE", unrestricted ? "danger-full-access" : "workspace-write");
             env.put("DSH_ANDROID_UNRESTRICTED", unrestricted ? "1" : "0");
@@ -988,8 +996,8 @@ public final class Engine {
                     + "- **Core**: `node` (v26.14.0), `bash` (5.3), `git` (2.56 + http/https), `rg` (ripgrep), `qjs` (QuickJS)\n"
                     + "- **Native Git & GitHub Plugin (`github_*`)**: `gh` (2.106), `ssh`/`ssh-keygen`/`scp`/`sftp` (OpenSSH 10.6), direct REST/GraphQL/Git/SSH/Actions/Releases\n"
                     + "- **Native 3D CAD Studio Plugin (`cad_*`)**: `openscad` (CGAL/Boost/Eigen + MCAD), `dsh-cad-convert` (Assimp GLB/GLTF/STL/OBJ/PLY/FBX/DAE), interactive 3D HTML viewer\n"
-                    + "- **Native Video Editing & NLE Plugin (`video_*`)**: `ffmpeg` (9.1), `ffprobe` (H.264/HEVC/AV1/VP9/Opus/ASS/filters/sandboxes)\n"
-                    + "- **Native Reverse Engineering Suite (`re_*`)**: `rizin` (0.9.1), `rz-bin`/`rz-asm`/`rz-diff`/`rz-find`/`rz-ax`/`rz-hash`, `yara` (4.6), isolated `/data/local/tmp/dsh-re-sandbox` execution via `dsh-ctl sys`\n"
+                    + "- **Native Video & Photo Editing Plugin (`video_*`, `photo_edit`)**: `ffmpeg` (9.1), `ffprobe` (H.264/HEVC/AV1/VP9/Opus/ASS/filters/raster photo editing/sandboxes)\n"
+                    + "- **Native Reverse Engineering Suite (`re_*`)**: `rizin` (0.9.1: `pdf`/`pdsf`/`agfj`/ESIL), `rz-bin`/`rz-asm`/`rz-diff`/`rz-find`/`rz-ax`/`rz-hash`, `yara` (4.6), isolated `/data/local/tmp/dsh-re-sandbox` execution via `dsh-ctl sys` (optional external `analyzeHeadless` when Ghidra is installed on device)\n"
                     + "- **Workstation**: `curl`, `sqlite3` (FTS5), `jq`, `zip`, `unzip`, `adb` (37.0.0), `xdg-open`, `open`, `dsh-ctl`\n"
                     + "- **BusyBox 1.38 (150+ UNIX tools)**: `awk`, `sed`, `find`, `xargs`, `tar`, `gzip`, `bzip2`, `xz`, `diff`, `patch`, `ps`, `top`, `kill`, `free`, `df`, `du`, `head`, `tail`, `cut`, `sort`, `uniq`, `wc`, `tr`, `tee`, `nc`, `wget`, `httpd`, `vi`, `stat`, `readlink`, `realpath`, `base64`, `sha256sum`, `timeout`, `xxd`, `tree`\n"
                     + "- Shared libraries directory (`LD_LIBRARY_PATH`): `" + nativeLibDir + "`\n\n"
@@ -1001,6 +1009,28 @@ public final class Engine {
                     + "- `dsh-ctl speak \"<text>\"` — Android TextToSpeech\n"
                     + "- `dsh-ctl sys \"<cmd>\"` — Execute shell command with `uid=2000(shell)` privilege (auto-routes via Shizuku or paired local Wireless ADB): run `screencap -p`, `uiautomator dump`, `input tap/swipe/text`, `pm`, `am`, `settings`, `dumpsys`, `logcat`, and access `/data/local/tmp` or `/storage/emulated/0/Android/data` without root.\n";
             writeText(agentsMd, doc);
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void ensureShellWrappers(File binDir, String nativeLibDir, File home) {
+        try {
+            File nodeExe = new File(nativeLibDir, "libnode.so");
+            File dshBin = new File(engineDir(), ENGINE_ENTRY);
+            if (nodeExe.isFile() && dshBin.isFile()) {
+                File dshWrap = new File(binDir, "dsh");
+                writeText(dshWrap, "#!/system/bin/sh\nexec \"" + nodeExe.getAbsolutePath()
+                        + "\" \"" + dshBin.getAbsolutePath() + "\" \"$@\"\n");
+                try { Os.chmod(dshWrap.getAbsolutePath(), 0755); } catch (Throwable ignored) {}
+            }
+            File pnpmCjs = new File(engineDir(), "share/pnpm/bin/pnpm.cjs");
+            if (nodeExe.isFile() && pnpmCjs.isFile()) {
+                File pnpmWrap = new File(binDir, "pnpm");
+                writeText(pnpmWrap, "#!/system/bin/sh\nexport npm_config_package_import_method=copy\n"
+                        + "export npm_config_store_dir=\"" + new File(home, ".pnpm-store").getAbsolutePath() + "\"\n"
+                        + "exec \"" + nodeExe.getAbsolutePath() + "\" \"" + pnpmCjs.getAbsolutePath() + "\" \"$@\"\n");
+                try { Os.chmod(pnpmWrap.getAbsolutePath(), 0755); } catch (Throwable ignored) {}
+            }
         } catch (IOException ignored) {
         }
     }

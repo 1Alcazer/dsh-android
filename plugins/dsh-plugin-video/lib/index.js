@@ -1,5 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import z from "@deepseek-ai/schemastery";
 import { ToolArgsError, defineTool } from "@deepseek-ai/dsh-tools";
 import {
@@ -222,6 +222,85 @@ export async function apply(ctx, config) {
 				});
 			},
 			presentCall: (args) => ({ card: "generic", title: `Video Frames: ${args.action}`, kind: "execute" })
+		})
+	);
+
+	ctx.tools.register(
+		defineTool({
+			name: "photo_edit",
+			description: "Non-destructive photo & raster image editing via bundled FFmpeg 9.1 (PNG, JPG, WebP, BMP, TIFF, AVIF): resize, crop, rotate/flip, brightness/contrast/saturation, blur, sharpen, grayscale/sepia, watermark text, or format conversion.",
+			parameters: {
+				inputFile: { type: "string", required: true, description: "Source image path." },
+				outputFile: { type: "string", required: true, description: "Destination image path (.png, .jpg, .webp, .avif, .bmp)." },
+				resize: { type: "string", description: "Target W:H (e.g. '1280:-1' or '1024:1024')." },
+				crop: { type: "string", description: "FFmpeg crop rectangle 'w:h:x:y'." },
+				rotate: { type: "string", description: "Clockwise rotation angle: '90', '180', '270', '-90', or degrees." },
+				flip: { type: "string", enum: ["h", "v", "hv"], description: "Flip horizontally, vertically, or both." },
+				brightness: { type: "number", description: "Brightness offset (-1.0 to 1.0, default 0)." },
+				contrast: { type: "number", description: "Contrast multiplier (e.g. 1.2, default 1)." },
+				saturation: { type: "number", description: "Saturation multiplier (0 = monochrome, 1 = normal, 1.5 = vivid)." },
+				blur: { type: "number", description: "Gaussian blur sigma (e.g. 2.5)." },
+				sharpen: { type: "boolean", description: "Apply unsharp sharpening filter." },
+				grayscale: { type: "boolean", description: "Convert image to grayscale." },
+				sepia: { type: "boolean", description: "Apply warm sepia tone curve." },
+				textOverlay: { type: "string", description: "Optional watermark/caption text via drawtext + fontconfig." },
+				textPos: { type: "string", description: "drawtext 'x:y' position (default '24:24')." },
+				quality: { type: "integer", description: "Encoder quality (1-100, default 92 for JPG/WebP)." },
+				sandbox: { type: "boolean", description: "Resolve output inside isolated media sandbox if relative path." }
+			},
+			output: outputSpec,
+			async execute(args, exec) {
+				const cwd = args.sandbox ? ensureSandboxDir("video", "renders") : await resolveWorkspaceCwd(ctx, exec);
+				const inPath = resolvePathIn(cwd, args.inputFile);
+				const outPath = resolvePathIn(cwd, args.outputFile);
+				mkdirSync(dirname(outPath), { recursive: true });
+				const filters = [];
+				if (args.crop) filters.push(`crop=${args.crop}`);
+				if (args.resize) filters.push(`scale=${args.resize}`);
+				if (args.rotate === "90") filters.push("transpose=1");
+				else if (args.rotate === "-90" || args.rotate === "270") filters.push("transpose=2");
+				else if (args.rotate === "180") filters.push("transpose=1,transpose=1");
+				else if (args.rotate) {
+					const rad = Number(args.rotate) * Math.PI / 180;
+					if (Number.isFinite(rad)) filters.push(`rotate=${rad.toFixed(6)}`);
+				}
+				if (args.flip === "h" || args.flip === "hv") filters.push("hflip");
+				if (args.flip === "v" || args.flip === "hv") filters.push("vflip");
+				if (args.brightness !== void 0 || args.contrast !== void 0 || args.saturation !== void 0) {
+					const b = args.brightness ?? 0;
+					const c = args.contrast ?? 1;
+					const s = args.saturation ?? 1;
+					filters.push(`eq=brightness=${b}:contrast=${c}:saturation=${s}`);
+				}
+				if (args.grayscale) filters.push("format=gray");
+				if (args.sepia) filters.push("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131");
+				if (args.blur !== void 0 && args.blur > 0) filters.push(`gblur=sigma=${args.blur}`);
+				if (args.sharpen) filters.push("unsharp=5:5:1.0:5:5:0.0");
+				if (args.textOverlay) {
+					const safeTxt = String(args.textOverlay).replace(/[\\':]/g, "\\$&");
+					const [tx, ty] = String(args.textPos || "24:24").split(":");
+					filters.push(`drawtext=text='${safeTxt}':fontcolor=white:fontsize=28:box=1:boxcolor=black@0.45:x=${tx || 24}:y=${ty || 24}`);
+				}
+				const ffArgs = ["-y", "-i", inPath];
+				if (filters.length) ffArgs.push("-vf", filters.join(","));
+				ffArgs.push("-frames:v", "1");
+				const lower = outPath.toLowerCase();
+				const q = Math.max(1, Math.min(100, args.quality ?? 92));
+				if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
+					ffArgs.push("-q:v", String(Math.max(1, Math.min(31, Math.round(31 - (q / 100) * 29)))));
+				} else if (lower.endsWith(".webp") || lower.endsWith(".avif")) {
+					ffArgs.push("-quality", String(q));
+				}
+				ffArgs.push(outPath);
+				const res = await runBinary("ffmpeg", ffArgs, { cwd, timeoutMs: config.timeoutMs, signal: exec.signal });
+				return suiteResult(res.ok && existsSync(outPath), `photo_edit -> ${basename(outPath)}`, {
+					outputFile: outPath,
+					bytes: existsSync(outPath) ? statSync(outPath).size : 0,
+					filters,
+					stderr: trimText(res.stderr, 4000)
+				});
+			},
+			presentCall: (args) => ({ card: "generic", title: `Photo Edit -> ${basename(args.outputFile)}`, kind: "execute" })
 		})
 	);
 

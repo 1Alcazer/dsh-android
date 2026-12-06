@@ -1,10 +1,12 @@
 # DeepSeek Harness Android (`dev.dsh.android`)
 
-Full **DeepSeek Harness (`@deepseek-ai/dsh@0.2.3-alpha.3` + Cordis `4.2.0-alpha.2`)** running **100% natively on Android ARM64 (Bionic ELF64)** at hardware speed—no `proot`, no glibc container, W^X `targetSdk=35` compliant, 16 KB ELF page-aligned, authentic DeepSeek Harness `0.2.3-alpha` whale icon & boot surface, with built-in native Cordis domain suites and `uid=2000` Shizuku/ADB escalation bridges.
+Full **DeepSeek Harness (`@deepseek-ai/dsh@0.2.3-alpha.3` + Cordis `4.2.0-alpha.2`)** with a **native Android ARM64 (Bionic ELF64) backend** (Node.js `26.14.0`, native C/C++/Go/Rust CLI tools, and 5 N-API `.so` addons; no `proot`, no glibc container, W^X `targetSdk=35` compliant, 16 KB ELF page-aligned) paired with an Android `WebView` frontend (`@deepseek-ai/dsh-web-frontend`), built-in native Cordis domain suites (`GitHub`, `3D CAD`, `Video & Photo`, `Reverse Engineering`), and `uid=2000` Shizuku/ADB escalation bridges.
 
 ## Architecture
 
-- **Native Bionic Runtime (`android/app/src/main/jniLibs/arm64-v8a`)**
+- **Native Bionic Runtime (`android/app/src/main/jniLibs/arm64-v8a`) + Web UI Surface**
+  - `MainActivity` hosts Android's Chromium `WebView` against the local loopback HTTP/WebSocket server (`libnode.so` running `dsh web --host 127.0.0.1 --port 0`).
+  - **Bundled `pnpm` 11.28 + `dsh` wrappers (`$FILES/bin/{pnpm,dsh}`)** and SELinux `link()` -> atomic `lstat`+`rename`/`copyFile` fallbacks for Android non-root app sandboxes (`standard`, `ptc`, `minimal`, `cordis` Creator mode, file creation, JSONL/SQLite persistence, and binary attachment uploads).
   - `libnode.so` (Node.js `26.14.0`), `libbash.so`, `libgit.so`, `libgit-remote-http.so`, `librg.so`, `libqjs_cli.so`
   - **Compiled C/C++/ASM N-API & Host Addons**:
     - `libdsh_require_builtin.so` — N-API v9 builtin module access
@@ -19,8 +21,8 @@ Full **DeepSeek Harness (`@deepseek-ai/dsh@0.2.3-alpha.3` + Cordis `4.2.0-alpha.
 - **4 Native Built-in Cordis Suites (`plugins/` -> wired directly into `standard`, `cordis`, `ptc` presets)**
   - **`@deepseek-ai/dsh-plugin-github`** (`gh 2.106`, `git 2.56`, OpenSSH `10.6p2` `ssh`/`ssh-keygen`/`scp`/`sftp`, direct GitHub REST API): persistent PAT & SSH auth, full Git workflows, repo CRUD & Contents API read/write, PR/Issue/Gist control, GitHub Actions dispatch/runs, and GitHub Releases + binary asset upload.
   - **`@deepseek-ai/dsh-plugin-cad3d`** (`openscad 2026.10` + CGAL/Boost/Eigen + MCAD library, Assimp 6 `dsh-cad-convert`, isolated `$DSH_SANDBOX_ROOT/cad3d`): parametric CSG modeling (`STL`/`OFF`/`AMF`/`DXF`/`SVG`), mesh volume/bounds calculation, multi-format conversion (`GLB`/`GLTF`/`OBJ`/`PLY`/`DAE`/`FBX`/`3MF`/`STP`), isometric SVG & offline interactive 3D HTML viewer.
-  - **`@deepseek-ai/dsh-plugin-video`** (`ffmpeg 9.1`, `ffprobe 9.1`, H.264/HEVC/AV1/VP9/Opus/ASS, isolated `$DSH_SANDBOX_ROOT/video`): deep media probing, trim/concat/xfade transitions, crop/scale/speed, PiP overlays, audio mixing, subtitle burn-in, custom `filter_complex` pipelines, storyboards, and sandbox management.
-  - **`@deepseek-ai/dsh-plugin-re`** (`rizin 0.9.1`, `rz-bin`/`rz-asm`/`rz-diff`/`rz-ax`/`rz-find`/`rz-hash`, `yara 4.6`, isolated `$DSH_SANDBOX_ROOT/re` & `/data/local/tmp/dsh-re-sandbox` via `dsh-ctl sys`): binary/APK static triage, function/xref disassembly, multi-arch asm/disasm, binary diffing, copy-on-sandbox patching, inline YARA scanning, and non-root `uid=2000` sandbox execution.
+  - **`@deepseek-ai/dsh-plugin-video`** (`ffmpeg 9.1`, `ffprobe 9.1`, H.264/HEVC/AV1/VP9/Opus/ASS, isolated `$DSH_SANDBOX_ROOT/video`): deep media probing, trim/concat/xfade transitions, crop/scale/speed, PiP overlays, audio mixing, subtitle burn-in, custom `filter_complex` pipelines, storyboards, raster `photo_edit` (resize, crop, rotate, flip, color/eq, blur/sharpen, watermark, PNG/JPG/WebP/AVIF), and sandbox management.
+  - **`@deepseek-ai/dsh-plugin-re`** (`rizin 0.9.1`, `rz-bin`/`rz-asm`/`rz-diff`/`rz-ax`/`rz-find`/`rz-hash`, `yara 4.6`, isolated `$DSH_SANDBOX_ROOT/re` & `/data/local/tmp/dsh-re-sandbox` via `dsh-ctl sys`): binary/APK static triage, function/xref disassembly (`pdf`), control-flow graph (`agfj`) & call/string summary (`pdsf`), multi-arch asm/disasm, binary diffing, copy-on-sandbox patching, inline YARA scanning, optional external Ghidra `analyzeHeadless` detection, and non-root `uid=2000` sandbox execution.
 - **Unrestricted Non-Root Execution & Zero-Root `uid=2000` Control**
   - Defaults `DSH_PERMISSION_MODE=danger-full-access` and patches `@deepseek-ai/dsh-sandbox-local` for smooth Android UID execution.
   - `DshControlServer` + `ShizukuBridge` + `AdbBridge` provide `dsh-ctl sys`, clipboard, notifications, TTS, telemetry, and file intents.

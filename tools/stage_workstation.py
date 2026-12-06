@@ -66,7 +66,7 @@ for old_s, new_s in SONAME_RENAMES:
     assert len(old_s) == len(new_s), f"SONAME length mismatch: {old_s!r} vs {new_s!r}"
 
 RUNPATH_PAT = re.compile(
-    rb"(?:\$ORIGIN(?:/\.\./lib)?:)?(?:/data/(?:data|user/0)/com\.(?:termux|agy)/+files/usr/lib:?)+"
+    rb"(?:\$ORIGIN(?:/\.\./lib)?:?|/data/(?:data|user/0)/com\.(?:termux|agy)/+files/[^\x00:]+:?)+"
 )
 
 
@@ -128,7 +128,7 @@ def patch_elf(path: Path) -> None:
             if replaced == old_s:
                 replaced = new_s
                 break
-        if RUNPATH_PAT.fullmatch(replaced):
+        if b"/data/" in replaced and RUNPATH_PAT.fullmatch(replaced):
             replaced = b"$ORIGIN" + b"\x00" * (len(replaced) - len(b"$ORIGIN"))
         if len(replaced) != len(entry):
             raise RuntimeError(f"ELF .dynstr size changed for {path}: {entry!r} -> {replaced!r}")

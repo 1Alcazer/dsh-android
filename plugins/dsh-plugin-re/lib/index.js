@@ -23,9 +23,10 @@ function rizinPrefix() {
 }
 
 function rizinArgsFor(binaryPath, commands, writable = false) {
-	const args = ["-q"];
+	const args = ["-q", "-e", "scr.color=0", "-e", "scr.interactive=false"];
 	if (writable) args.push("-w");
 	if (rizinPrefix()) args.push("-e", `dir.prefix=${rizinPrefix()}`);
+	if (process.env.TMPDIR) args.push("-e", `dir.tmp=${process.env.TMPDIR}`);
 	for (const cmd of commands) {
 		args.push("-c", cmd);
 	}
@@ -100,10 +101,10 @@ export async function apply(ctx, config) {
 	ctx.tools.register(
 		defineTool({
 			name: "re_disasm",
-			description: "Analyze functions, callgraphs, xrefs, disassembly, and ESIL/pseudo-IL in any ELF/PE/Mach-O/DEX/firmware binary using Rizin 0.9.1.",
+			description: "Analyze functions, control-flow graphs (agfj), call/string summaries (pdsf), disassembly (pdf/pd), xrefs, and ESIL in any ELF/PE/Mach-O/DEX/firmware binary using Rizin 0.9.1.",
 			parameters: {
 				targetFile: { type: "string", required: true, description: "Target binary file." },
-				action: { type: "string", required: true, enum: ["functions", "disasm_function", "disasm_addr", "xrefs_to", "raw_cmds"] },
+				action: { type: "string", required: true, enum: ["functions", "disasm_function", "function_cfg", "function_summary", "disasm_addr", "xrefs_to", "raw_cmds"] },
 				addressOrSymbol: { type: "string", description: "Function name, symbol (e.g. 'main' or 'sym.foo'), or hex address ('0x1234')." },
 				count: { type: "integer", description: "Instruction count for disasm_addr (default 40)." },
 				analyzeAll: { type: "boolean", description: "Run full aaa analysis before querying (default true for functions/xrefs)." },
@@ -122,6 +123,12 @@ export async function apply(ctx, config) {
 				} else if (args.action === "disasm_function") {
 					if (!args.addressOrSymbol) throw new ToolArgsError(["addressOrSymbol required"]);
 					cmds = [aa, `s ${args.addressOrSymbol}`, "pdf"];
+				} else if (args.action === "function_cfg") {
+					if (!args.addressOrSymbol) throw new ToolArgsError(["addressOrSymbol required"]);
+					cmds = [aa, `s ${args.addressOrSymbol}`, "agfj"];
+				} else if (args.action === "function_summary") {
+					if (!args.addressOrSymbol) throw new ToolArgsError(["addressOrSymbol required"]);
+					cmds = [aa, `s ${args.addressOrSymbol}`, "pdsf"];
 				} else if (args.action === "disasm_addr") {
 					if (!args.addressOrSymbol) throw new ToolArgsError(["addressOrSymbol required"]);
 					cmds = [`s ${args.addressOrSymbol}`, `pd ${args.count ?? 40}`];
@@ -266,9 +273,17 @@ export async function apply(ctx, config) {
 				const sb = ensureSandboxDir("re", "samples");
 				if (args.action === "status") {
 					const st = await runBinary("dsh-ctl", ["status"], { signal: exec.signal });
+					const ghidraCandidates = [
+						process.env.GHIDRA_HEADLESS_BIN,
+						process.env.GHIDRA_HOME ? join(process.env.GHIDRA_HOME, "support", "analyzeHeadless") : "",
+						"/data/user/0/com.agy/files/usr/opt/ghidra/ghidra_12.1.4_PUBLIC/support/analyzeHeadless"
+					].filter(Boolean);
+					const ghidraPath = ghidraCandidates.find((p) => existsSync(p)) || null;
 					return suiteResult(true, "RE Sandbox telemetry", {
 						localSandboxDir: sb,
 						remoteShellSandbox: "/data/local/tmp/dsh-re-sandbox",
+						bundledEngine: "Rizin 0.9.1 (rz-bin, rz-asm, rz-find, rz-diff, rz-hash, pdf/agfj/pdsf/ESIL) + YARA 4.6",
+						externalGhidraHeadless: ghidraPath,
 						dshCtlStatus: st.stdout || st.stderr
 					});
 				}

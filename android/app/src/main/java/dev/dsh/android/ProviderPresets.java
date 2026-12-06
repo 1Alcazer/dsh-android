@@ -31,6 +31,8 @@ public final class ProviderPresets {
         if (manifest.isFile()) {
             File patch = new File(profile, "cordis.patch.yml");
             if (!patch.isFile()) writeText(patch, patchYaml(context));
+            File npmrc = new File(profile, ".npmrc");
+            if (!npmrc.isFile()) writeText(npmrc, "package-import-method=copy\n");
             return false;
         }
         if (!profile.mkdirs() && !profile.isDirectory()) {
@@ -56,6 +58,7 @@ public final class ProviderPresets {
                         + "# package.json's dsh.profile.bundles, then cordis.patch.yml.\n"
                         + "# Edit cordis.patch.yml, not this file.\n[]\n");
         writeText(new File(profile, "cordis.patch.yml"), patchYaml(context));
+        writeText(new File(profile, ".npmrc"), "package-import-method=copy\n");
         return true;
     }
 

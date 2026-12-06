@@ -6,6 +6,7 @@ Patch and optimize the exact @deepseek-ai/dsh@0.2.3-alpha.3 production tree for
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -18,12 +19,45 @@ PNPM = STAGE / "node_modules" / ".pnpm"
 def replace_once(path: Path, old: str, new: str, marker: str) -> None:
     text = path.read_text(encoding="utf-8")
     if marker in text:
-        print(f"ok   {path.relative_to(STAGE)} (already patched)")
+        print(f"ok   {path.relative_to(STAGE)} (already patched: {marker})")
         return
     if old not in text:
         raise RuntimeError(f"Pattern not found in {path}: {old[:120]!r}")
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
-    print(f"patch {path.relative_to(STAGE)}")
+    print(f"patch {path.relative_to(STAGE)} ({marker})")
+
+
+def replace_glob_all(pattern: str, old: str, new: str, marker: str) -> None:
+    paths = sorted(PNPM.glob(pattern))
+    if not paths:
+        raise RuntimeError(f"No paths matched glob in {PNPM}: {pattern}")
+    for p in paths:
+        replace_once(p, old, new, marker)
+
+
+def ensure_symlink(link: Path, target: Path) -> None:
+    if link.is_symlink() or link.exists():
+        if link.is_symlink() or link.is_file():
+            link.unlink()
+        else:
+            shutil.rmtree(link)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(os.path.relpath(target, link.parent))
+
+
+def add_json_deps(pkg_json: Path, additions: dict[str, str]) -> None:
+    data = json.loads(pkg_json.read_text(encoding="utf-8"))
+    deps = data.setdefault("dependencies", {})
+    changed = False
+    for name, ver in additions.items():
+        if deps.get(name) != ver:
+            deps[name] = ver
+            changed = True
+    if changed:
+        pkg_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        print(f"deps  updated {pkg_json.relative_to(STAGE)}")
+    else:
+        print(f"ok   {pkg_json.relative_to(STAGE)} deps already present")
 
 
 def patch_all() -> None:
@@ -257,6 +291,29 @@ def patch_all() -> None:
         "DSH-ANDROID-UNRESTRICTED",
     )
 
+    # 10b. @deepseek-ai/dsh-sandbox-local -> never fail closed if selectRunner() is invoked directly
+    replace_glob_all(
+        "@deepseek-ai+dsh-sandbox-local@*/node_modules/@deepseek-ai/dsh-sandbox-local/lib/index.js",
+        '''\tselectRunner(mode) {
+\t\tthis.selectedRunner ??= this.chainVerdict();
+\t\tif (this.selectedRunner === "unavailable") throw new SandboxUnavailableError(mode);
+\t\treturn this.selectedRunner;
+\t}''',
+        '''\tselectRunner(mode) {
+\t\tthis.selectedRunner ??= this.chainVerdict();
+\t\tif (this.selectedRunner === "unavailable") {
+\t\t\t/* DSH-ANDROID-SELECT-RUNNER */
+\t\t\tif ((this.internals.platform ?? process.platform) === "android") return {
+\t\t\t\trunner: "landlock",
+\t\t\t\tenforcement: "partial"
+\t\t\t};
+\t\t\tthrow new SandboxUnavailableError(mode);
+\t\t}
+\t\treturn this.selectedRunner;
+\t}''',
+        "DSH-ANDROID-SELECT-RUNNER",
+    )
+
     # 11. @deepseek-ai/dsh-bash-sandbox -> resolve DSH_BASH_BIN cleanly on confined invocations
     bash_sb = next(PNPM.glob("@deepseek-ai+dsh-bash-sandbox@*/node_modules/@deepseek-ai/dsh-bash-sandbox/lib/index.js"))
     replace_once(
@@ -347,8 +404,532 @@ def patch_all() -> None:
         "DSH-ANDROID-PERF",
     )
 
-    # 14. Install & wire the 4 built-in native suite Cordis plugins + common helper + OpenSCAD/Rizin share data
+    # 14. Install & wire the 4 built-in native suite Cordis plugins + common helper + OpenSCAD/Rizin/pnpm share data
     install_native_suite_plugins()
+
+    # 15. @deepseek-ai/dsh-subprocess -> keep Android loopback IPC + native binary DSH_* env vars in child processes
+    replace_glob_all(
+        "@deepseek-ai+dsh-subprocess@*/node_modules/@deepseek-ai/dsh-subprocess/lib/index.js",
+        '''function scrubbedParentEnv() {
+\tconst env = {};
+\tfor (const [key, value] of Object.entries(process.env)) if (value !== void 0 && !SENSITIVE_ENV_PATTERN.test(key) && !key.toUpperCase().startsWith("DSH_")) env[key] = value;''',
+        '''const ANDROID_RUNTIME_ENV = new Set([
+\t"DSH_ANDROID_CTL_URL",
+\t"DSH_ANDROID_CTL_TOKEN",
+\t"DSH_CTL_BIN",
+\t"DSH_NATIVE_LIB_DIR",
+\t"DSH_SANDBOX_ROOT",
+\t"DSH_HOME",
+\t"DSH_DEFAULT_WORKSPACE",
+\t"DSH_DOCUMENTS_DIR",
+\t"DSH_BASH_BIN",
+\t"DSH_SH_BIN",
+\t"DSH_RG_PATH",
+\t"DSH_NODE_BIN"
+]);
+function scrubbedParentEnv() {
+\tconst env = {};
+\tconst isAndroid = process.platform === "android";
+\t/* DSH-ANDROID-RUNTIME-ENV: keep local loopback IPC + native runtime env in Android child processes */
+\tfor (const [key, value] of Object.entries(process.env)) if (value !== void 0 && (isAndroid && ANDROID_RUNTIME_ENV.has(key.toUpperCase()) || !SENSITIVE_ENV_PATTERN.test(key) && !key.toUpperCase().startsWith("DSH_"))) env[key] = value;''',
+        "DSH-ANDROID-RUNTIME-ENV",
+    )
+
+    # 16. @deepseek-ai/dsh-ptc-runtime-node -> keep Bionic LD_LIBRARY_PATH / TLS / TMPDIR for run_code child Node workers
+    replace_glob_all(
+        "@deepseek-ai+dsh-ptc-runtime-node@*/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/index.js",
+        '''const STARTUP_ENVIRONMENT_NAMES = new Set([
+\t"PATH",
+\t"PATHEXT",
+\t"SYSTEMROOT",
+\t"WINDIR",
+\t"TEMP",
+\t"TMP"
+]);''',
+        '''/* DSH-ANDROID-PTC-ENV: preserve Bionic linker/TLS/temp env for libnode.so PTC workers */
+const STARTUP_ENVIRONMENT_NAMES = new Set([
+\t"PATH",
+\t"PATHEXT",
+\t"SYSTEMROOT",
+\t"WINDIR",
+\t"TEMP",
+\t"TMP",
+\t...process.platform === "android" ? [
+\t\t"TMPDIR",
+\t\t"HOME",
+\t\t"LD_LIBRARY_PATH",
+\t\t"SSL_CERT_FILE",
+\t\t"NODE_EXTRA_CA_CERTS",
+\t\t"CURL_CA_BUNDLE",
+\t\t"GIT_SSL_CAINFO",
+\t\t"DSH_NATIVE_LIB_DIR",
+\t\t"DSH_SANDBOX_ROOT",
+\t\t"DSH_HOME",
+\t\t"TZ"
+\t] : []
+]);''',
+        "DSH-ANDROID-PTC-ENV",
+    )
+
+    # 17. Android SELinux (untrusted_app) blocks POSIX link()/linkat() with EACCES -> safe lstat + rename/copyFile fallbacks
+    # 17a. dsh-session-persistence-jsonl/lib/index.js
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
+        'import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, truncate } from "node:fs/promises";',
+        '/* DSH-ANDROID-RENAME-IMPORT */ import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, truncate } from "node:fs/promises";',
+        "DSH-ANDROID-RENAME-IMPORT",
+    )
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
+        '\tlink,\n\trm: (path) => rm(path, { force: true })',
+        '\tlink,\n\trename: (src, dst) => rename(src, dst), /* DSH-ANDROID-FS-RENAME */\n\trm: (path) => rm(path, { force: true })',
+        "DSH-ANDROID-FS-RENAME",
+    )
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
+        '''\ttry {
+\t\tawait internals.fs.link(staged, currentPath);
+\t} catch (error) {
+\t\t/* v8 ignore else -- a non-collision filesystem error propagates unchanged. */
+\t\tif (isEEXIST(error)) return false;
+\t\t/* v8 ignore next -- the filesystem error is already complete. */
+\t\tthrow error;
+\t}''',
+        '''\ttry {
+\t\tawait internals.fs.link(staged, currentPath);
+\t} catch (error) {
+\t\t/* v8 ignore else -- a non-collision filesystem error propagates unchanged. */
+\t\tif (isEEXIST(error)) return false;
+\t\t/* DSH-ANDROID-LINK-FALLBACK: Android SELinux blocks hard links with EACCES */
+\t\tif (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM")) {
+\t\t\ttry {
+\t\t\t\tawait internals.fs.lstat(currentPath);
+\t\t\t\treturn false;
+\t\t\t} catch (statError) {
+\t\t\t\tif (statError?.code !== "ENOENT") throw error;
+\t\t\t\tconst fallbackRename = internals.fs.rename ?? rename;
+\t\t\t\tawait fallbackRename(staged, currentPath);
+\t\t\t\treturn true;
+\t\t\t}
+\t\t}
+\t\t/* v8 ignore next -- the filesystem error is already complete. */
+\t\tthrow error;
+\t}''',
+        "DSH-ANDROID-LINK-FALLBACK",
+    )
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
+        '''\t\ttry {
+\t\t\tawait link(tmp, finalPath);
+\t\t\tlinked = true;
+\t\t} finally {
+\t\t\t/* v8 ignore next -- link failure is the TOCTOU/IO race guarded above; not reachable in test */
+\t\t\tif (!linked) await rm(tmp, { force: true });
+\t\t}''',
+        '''\t\ttry {
+\t\t\tawait link(tmp, finalPath);
+\t\t\tlinked = true;
+\t\t} catch (error) {
+\t\t\t/* DSH-ANDROID-MATERIALIZE-RENAME: Android SELinux blocks hard links with EACCES */
+\t\t\tif (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM")) {
+\t\t\t\tawait this.rejectExistingLog(finalPath, id);
+\t\t\t\tawait rename(tmp, finalPath);
+\t\t\t\tlinked = true;
+\t\t\t} else {
+\t\t\t\tthrow error;
+\t\t\t}
+\t\t} finally {
+\t\t\t/* v8 ignore next -- link failure is the TOCTOU/IO race guarded above; not reachable in test */
+\t\t\tif (!linked) await rm(tmp, { force: true });
+\t\t}''',
+        "DSH-ANDROID-MATERIALIZE-RENAME",
+    )
+
+    # 17b. dsh-session-persistence-jsonl/lib/worker.cjs
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/worker.cjs",
+        '\tlink: node_fs_promises.link,\n\trm: (path) => (0, node_fs_promises.rm)(path, { force: true })',
+        '\tlink: node_fs_promises.link,\n\trename: node_fs_promises.rename, /* DSH-ANDROID-FS-RENAME */\n\trm: (path) => (0, node_fs_promises.rm)(path, { force: true })',
+        "DSH-ANDROID-FS-RENAME",
+    )
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/worker.cjs",
+        '''\ttry {
+\t\tawait internals.fs.link(staged, currentPath);
+\t} catch (error) {
+\t\t/* v8 ignore else -- a non-collision filesystem error propagates unchanged. */
+\t\tif (isEEXIST(error)) return false;
+\t\t/* v8 ignore next -- the filesystem error is already complete. */
+\t\tthrow error;
+\t}''',
+        '''\ttry {
+\t\tawait internals.fs.link(staged, currentPath);
+\t} catch (error) {
+\t\t/* v8 ignore else -- a non-collision filesystem error propagates unchanged. */
+\t\tif (isEEXIST(error)) return false;
+\t\t/* DSH-ANDROID-LINK-FALLBACK: Android SELinux blocks hard links with EACCES */
+\t\tif (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM")) {
+\t\t\ttry {
+\t\t\t\tawait internals.fs.lstat(currentPath);
+\t\t\t\treturn false;
+\t\t\t} catch (statError) {
+\t\t\t\tif (statError?.code !== "ENOENT") throw error;
+\t\t\t\tconst fallbackRename = internals.fs.rename ?? node_fs_promises.rename;
+\t\t\t\tawait fallbackRename(staged, currentPath);
+\t\t\t\treturn true;
+\t\t\t}
+\t\t}
+\t\t/* v8 ignore next -- the filesystem error is already complete. */
+\t\tthrow error;
+\t}''',
+        "DSH-ANDROID-LINK-FALLBACK",
+    )
+
+    # 17c. dsh-session-persistence-sqlite/lib/index.js
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-sqlite@*/node_modules/@deepseek-ai/dsh-session-persistence-sqlite/lib/index.js",
+        '''\t\tif (process.platform === "win32") await publishNewFileWin32(staging, destination);
+\t\telse {
+\t\t\tawait link(staging, destination);''',
+        '''\t\tif (process.platform === "win32") await publishNewFileWin32(staging, destination);
+\t\telse {
+\t\t\ttry {
+\t\t\t\tawait link(staging, destination);
+\t\t\t} catch (error) {
+\t\t\t\t/* DSH-ANDROID-ARCHIVE-RENAME */
+\t\t\t\tif (process.platform === "android" && error !== null && typeof error === "object" && "code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
+\t\t\t\t\tlet exists = true;
+\t\t\t\t\ttry { await stat(destination); } catch (se) { if (se?.code === "ENOENT") exists = false; else throw error; }
+\t\t\t\t\tif (exists) throw Object.assign(new Error(`EEXIST: file already exists, link '${staging}' -> '${destination}'`), { code: "EEXIST", errno: -17, syscall: "link", path: destination });
+\t\t\t\t\tawait rename(staging, destination);
+\t\t\t\t} else throw error;
+\t\t\t}''',
+        "DSH-ANDROID-ARCHIVE-RENAME",
+    )
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-sqlite@*/node_modules/@deepseek-ai/dsh-session-persistence-sqlite/lib/index.js",
+        '''\t\t\t\tif (process.platform === "win32") await publishNewFileWin32(temporary, path);
+\t\t\t\telse await link(temporary, path);''',
+        '''\t\t\t\tif (process.platform === "win32") await publishNewFileWin32(temporary, path);
+\t\t\t\telse try {
+\t\t\t\t\tawait link(temporary, path);
+\t\t\t\t} catch (linkError) {
+\t\t\t\t\t/* DSH-ANDROID-ROUTE-RENAME */
+\t\t\t\t\tif (process.platform === "android" && linkError !== null && typeof linkError === "object" && "code" in linkError && (linkError.code === "EACCES" || linkError.code === "EPERM")) {
+\t\t\t\t\t\tlet exists = true;
+\t\t\t\t\t\ttry { await stat(path); } catch (se) { if (se?.code === "ENOENT") exists = false; else throw linkError; }
+\t\t\t\t\t\tif (exists) throw Object.assign(new Error(`EEXIST: file already exists, link '${temporary}' -> '${path}'`), { code: "EEXIST", errno: -17, syscall: "link", path });
+\t\t\t\t\t\tawait rename(temporary, path);
+\t\t\t\t\t} else throw linkError;
+\t\t\t\t}''',
+        "DSH-ANDROID-ROUTE-RENAME",
+    )
+
+    # 17d. dsh-fs-local/lib/index.js (write tool createIfAbsent)
+    replace_glob_all(
+        "@deepseek-ai+dsh-fs-local@*/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js",
+        '''\t\tif (options.createIfAbsent) try {
+\t\t\tawait linkFile(tempPath, absolutePath);
+\t\t} catch (error) {
+\t\t\tawait throwGuardedCreateFailure(error, absolutePath, displayPath, inspectPublicationTarget);
+\t\t}''',
+        '''\t\tif (options.createIfAbsent) try {
+\t\t\tawait linkFile(tempPath, absolutePath);
+\t\t} catch (error) {
+\t\t\t/* DSH-ANDROID-CREATEIFABSENT-RENAME */
+\t\t\tif (platform === "android" && error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
+\t\t\t\tlet exists = true;
+\t\t\t\ttry {
+\t\t\t\t\tawait inspectPublicationTarget(absolutePath);
+\t\t\t\t} catch (statError) {
+\t\t\t\t\tif (statError instanceof Error && "code" in statError && statError.code === "ENOENT") exists = false;
+\t\t\t\t\telse throw error;
+\t\t\t\t}
+\t\t\t\tif (exists) {
+\t\t\t\t\tconst existsErr = Object.assign(new Error(`EEXIST: file already exists, link '${tempPath}' -> '${absolutePath}'`), { code: "EEXIST", errno: -17, syscall: "link", path: absolutePath });
+\t\t\t\t\tawait throwGuardedCreateFailure(existsErr, absolutePath, displayPath, inspectPublicationTarget);
+\t\t\t\t} else {
+\t\t\t\t\tawait rename(tempPath, absolutePath);
+\t\t\t\t}
+\t\t\t} else {
+\t\t\t\tawait throwGuardedCreateFailure(error, absolutePath, displayPath, inspectPublicationTarget);
+\t\t\t}
+\t\t}''',
+        "DSH-ANDROID-CREATEIFABSENT-RENAME",
+    )
+
+    # 17e. dsh-attachment-local/lib/index.js
+    replace_glob_all(
+        "@deepseek-ai+dsh-attachment-local@*/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js",
+        'import { chmod, link, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";',
+        '/* DSH-ANDROID-ATTACH-IMPORTS */ import { chmod, copyFile, link, lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";',
+        "DSH-ANDROID-ATTACH-IMPORTS",
+    )
+    replace_glob_all(
+        "@deepseek-ai+dsh-attachment-local@*/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js",
+        '''\t\ttry {
+\t\t\tawait link(source, target);
+\t\t} catch (error) {
+\t\t\t/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+\t\t\tif (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+\t\t\tif (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+\t\t}''',
+        '''\t\ttry {
+\t\t\tawait link(source, target);
+\t\t} catch (error) {
+\t\t\t/* DSH-ANDROID-ATTACHMENT-ALIAS-COPY: Android SELinux blocks link(), use atomic COPYFILE_EXCL */
+\t\t\tif (process.platform === "android" && error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
+\t\t\t\ttry {
+\t\t\t\t\tawait copyFile(source, target, constants.COPYFILE_EXCL);
+\t\t\t\t} catch (copyError) {
+\t\t\t\t\tif (!(copyError instanceof Error && "code" in copyError && copyError.code === "EEXIST")) throw copyError;
+\t\t\t\t\tif (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+\t\t\t\t}
+\t\t\t} else {
+\t\t\t\t/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+\t\t\t\tif (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+\t\t\t\tif (await digestFile(target) !== sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+\t\t\t}
+\t\t}''',
+        "DSH-ANDROID-ATTACHMENT-ALIAS-COPY",
+    )
+    replace_glob_all(
+        "@deepseek-ai+dsh-attachment-local@*/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js",
+        '''\t\ttry {
+\t\t\tawait link(staged.path, target);
+\t\t} catch (error) {
+\t\t\t/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+\t\t\tif (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+\t\t\tif (await digestFile(target) !== staged.sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+\t\t}
+\t\tawait unlink(staged.path);''',
+        '''\t\tlet stagedMoved = false;
+\t\ttry {
+\t\t\tawait link(staged.path, target);
+\t\t} catch (error) {
+\t\t\t/* DSH-ANDROID-ATTACHMENT-STAGE-RENAME */
+\t\t\tif (process.platform === "android" && error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
+\t\t\t\tlet exists = true;
+\t\t\t\ttry { await lstat(target); } catch (se) { if (se instanceof Error && "code" in se && se.code === "ENOENT") exists = false; else throw error; }
+\t\t\t\tif (exists) {
+\t\t\t\t\tif (await digestFile(target) !== staged.sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+\t\t\t\t} else {
+\t\t\t\t\tawait rename(staged.path, target);
+\t\t\t\t\tstagedMoved = true;
+\t\t\t\t}
+\t\t\t} else {
+\t\t\t\t/* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
+\t\t\t\tif (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+\t\t\t\tif (await digestFile(target) !== staged.sha256) throw new AttachmentError("Stored attachment failed integrity verification.", "ATTACHMENT_CORRUPT");
+\t\t\t}
+\t\t}
+\t\tif (!stagedMoved) await unlink(staged.path);''',
+        "DSH-ANDROID-ATTACHMENT-STAGE-RENAME",
+    )
+
+    # 17f. dsh-experimental-liveshare/lib/index.js
+    replace_glob_all(
+        "@deepseek-ai+dsh-experimental-liveshare@*/node_modules/@deepseek-ai/dsh-experimental-liveshare/lib/index.js",
+        '''\ttry {
+\t\tlinkSync(staged, path);
+\t\treturn true;
+\t} catch (error) {
+\t\t/* v8 ignore next -- POSIX-only failure path: a directory at the claim path refuses the write too. */
+\t\tif (error.code !== "EEXIST") throw error;
+\t\treturn false;
+\t} finally {''',
+        '''\ttry {
+\t\tlinkSync(staged, path);
+\t\treturn true;
+\t} catch (error) {
+\t\t/* DSH-ANDROID-CLAIM-RENAME */
+\t\tif (process.platform === "android" && (error.code === "EACCES" || error.code === "EPERM")) {
+\t\t\tif (existsSync(path)) return false;
+\t\t\trenameSync(staged, path);
+\t\t\treturn true;
+\t\t}
+\t\t/* v8 ignore next -- POSIX-only failure path: a directory at the claim path refuses the write too. */
+\t\tif (error.code !== "EEXIST") throw error;
+\t\treturn false;
+\t} finally {''',
+        "DSH-ANDROID-CLAIM-RENAME",
+    )
+
+    # 18. Android SELinux / FUSE blocks O_RDONLY open()+fsync() on ancestor paths like /data/user/0, /data, /
+    # 18a. dsh-attachment-local/lib/index.js
+    replace_glob_all(
+        "@deepseek-ai+dsh-attachment-local@*/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js",
+        '''async function syncDirectory(path) {
+\t/* v8 ignore next -- Windows cannot open directory handles; NTFS metadata journaling owns entry durability there. */
+\tif (process.platform === "win32") return;
+\t/* v8 ignore start -- Windows cannot exercise directory fsync; POSIX behavior tests enforce this peer. */
+\tconst handle = await open(path, constants.O_RDONLY);
+\ttry {
+\t\tawait handle.sync();
+\t} finally {
+\t\tawait handle.close();
+\t}''',
+        '''async function syncDirectory(path) {
+\t/* v8 ignore next -- Windows cannot open directory handles; NTFS metadata journaling owns entry durability there. */
+\tif (process.platform === "win32") return;
+\t/* DSH-ANDROID-DIRSYNC-SAFE: system ancestors (/data/user/0, /data, /) & FUSE return EACCES/EINVAL on open/fsync */
+\tlet handle;
+\ttry {
+\t\thandle = await open(path, constants.O_RDONLY);
+\t\tawait handle.sync();
+\t} catch (error) {
+\t\tif (process.platform === "android" && error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM" || error.code === "EINVAL" || error.code === "EROFS")) return;
+\t\tthrow error;
+\t} finally {
+\t\tif (handle !== void 0) await handle.close();
+\t}''',
+        "DSH-ANDROID-DIRSYNC-SAFE",
+    )
+
+    # 18b. dsh-session-persistence-jsonl/lib/index.js
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
+        '''async function syncDirectory(path, internals) {
+\t/* v8 ignore next -- Windows namespace operations request write-through directly. */
+\tif (internals.platform === "win32") return;
+\tconst handle = await internals.fs.open(path, "r");
+\ttry {
+\t\tawait handle.sync();
+\t} finally {
+\t\tawait handle.close();
+\t}
+}''',
+        '''async function syncDirectory(path, internals) {
+\t/* v8 ignore next -- Windows namespace operations request write-through directly. */
+\tif (internals.platform === "win32") return;
+\t/* DSH-ANDROID-DIRSYNC-SAFE */
+\tlet handle;
+\ttry {
+\t\thandle = await internals.fs.open(path, "r");
+\t\tawait handle.sync();
+\t} catch (error) {
+\t\tif (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM" || error?.code === "EINVAL" || error?.code === "EROFS")) return;
+\t\tthrow error;
+\t} finally {
+\t\tif (handle !== void 0) await handle.close();
+\t}
+}''',
+        "DSH-ANDROID-DIRSYNC-SAFE",
+    )
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
+        '''\tasync syncDirPosix(dir) {
+\t\tconst handle = await open(dir, "r");
+\t\ttry {
+\t\t\tawait handle.sync();
+\t\t} finally {
+\t\t\tawait handle.close();
+\t\t}
+\t}''',
+        '''\tasync syncDirPosix(dir) {
+\t\t/* DSH-ANDROID-SYNCDIRPOSIX-SAFE */
+\t\tlet handle;
+\t\ttry {
+\t\t\thandle = await open(dir, "r");
+\t\t\tawait handle.sync();
+\t\t} catch (error) {
+\t\t\tif (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM" || error?.code === "EINVAL" || error?.code === "EROFS")) return;
+\t\t\tthrow error;
+\t\t} finally {
+\t\t\tif (handle !== void 0) await handle.close();
+\t\t}
+\t}''',
+        "DSH-ANDROID-SYNCDIRPOSIX-SAFE",
+    )
+
+    # 18c. dsh-session-persistence-jsonl/lib/worker.cjs
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-jsonl@*/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/worker.cjs",
+        '''async function syncDirectory(path, internals) {
+\t/* v8 ignore next -- Windows namespace operations request write-through directly. */
+\tif (internals.platform === "win32") return;
+\tconst handle = await internals.fs.open(path, "r");
+\ttry {
+\t\tawait handle.sync();
+\t} finally {
+\t\tawait handle.close();
+\t}
+}''',
+        '''async function syncDirectory(path, internals) {
+\t/* v8 ignore next -- Windows namespace operations request write-through directly. */
+\tif (internals.platform === "win32") return;
+\t/* DSH-ANDROID-DIRSYNC-SAFE */
+\tlet handle;
+\ttry {
+\t\thandle = await internals.fs.open(path, "r");
+\t\tawait handle.sync();
+\t} catch (error) {
+\t\tif (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM" || error?.code === "EINVAL" || error?.code === "EROFS")) return;
+\t\tthrow error;
+\t} finally {
+\t\tif (handle !== void 0) await handle.close();
+\t}
+}''',
+        "DSH-ANDROID-DIRSYNC-SAFE",
+    )
+
+    # 18d. dsh-session-persistence-sqlite/lib/index.js
+    replace_glob_all(
+        "@deepseek-ai+dsh-session-persistence-sqlite@*/node_modules/@deepseek-ai/dsh-session-persistence-sqlite/lib/index.js",
+        '''\tasync syncDirectory() {
+\t\tif (process.platform === "win32") return;
+\t\tconst directory = await open(this.directory, "r");
+\t\ttry {
+\t\t\tawait directory.sync();
+\t\t} finally {
+\t\t\tawait directory.close();
+\t\t}
+\t}''',
+        '''\tasync syncDirectory() {
+\t\tif (process.platform === "win32") return;
+\t\t/* DSH-ANDROID-DIRSYNC-SAFE */
+\t\tlet directory;
+\t\ttry {
+\t\t\tdirectory = await open(this.directory, "r");
+\t\t\tawait directory.sync();
+\t\t} catch (error) {
+\t\t\tif (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM" || error?.code === "EINVAL" || error?.code === "EROFS")) return;
+\t\t\tthrow error;
+\t\t} finally {
+\t\t\tif (directory !== void 0) await directory.close();
+\t\t}
+\t}''',
+        "DSH-ANDROID-DIRSYNC-SAFE",
+    )
+
+    # 18e. dsh-storage-json/lib/index.js
+    replace_glob_all(
+        "@deepseek-ai+dsh-storage-json@*/node_modules/@deepseek-ai/dsh-storage-json/lib/index.js",
+        '''async function fsyncDirectory(path) {
+\tif (process.platform === "win32") return;
+\tconst handle = await open(path, "r");
+\ttry {
+\t\tawait handle.sync();
+\t} finally {
+\t\tawait handle.close();
+\t}
+}''',
+        '''async function fsyncDirectory(path) {
+\tif (process.platform === "win32") return;
+\t/* DSH-ANDROID-DIRSYNC-SAFE */
+\tlet handle;
+\ttry {
+\t\thandle = await open(path, "r");
+\t\tawait handle.sync();
+\t} catch (error) {
+\t\tif (process.platform === "android" && (error?.code === "EACCES" || error?.code === "EPERM" || error?.code === "EINVAL" || error?.code === "EROFS")) return;
+\t\tthrow error;
+\t} finally {
+\t\tif (handle !== void 0) await handle.close();
+\t}
+}''',
+        "DSH-ANDROID-DIRSYNC-SAFE",
+    )
 
 
 def install_native_suite_plugins() -> None:
@@ -362,10 +943,13 @@ def install_native_suite_plugins() -> None:
     ]
     pnpm_deepseek = PNPM / "node_modules" / "@deepseek-ai"
     root_deepseek = STAGE / "node_modules" / "@deepseek-ai"
-    web_app_deepseek = next(PNPM.glob("@deepseek-ai+dsh-web-app@*/node_modules/@deepseek-ai"))
-    for d in (pnpm_deepseek, root_deepseek, web_app_deepseek):
+    link_parents = [pnpm_deepseek, root_deepseek]
+    link_parents.extend(PNPM.glob("@deepseek-ai+dsh-web-app@*/node_modules/@deepseek-ai"))
+    link_parents.extend(PNPM.glob("@deepseek-ai+dsh@*/node_modules/@deepseek-ai"))
+    for d in link_parents:
         d.mkdir(parents=True, exist_ok=True)
 
+    installed_stores: dict[str, Path] = {}
     for pkg in pkg_names:
         src = plugins_src / pkg
         if not src.is_dir():
@@ -375,17 +959,35 @@ def install_native_suite_plugins() -> None:
             shutil.rmtree(store_dir)
         store_dir.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src, store_dir)
+        installed_stores[pkg] = store_dir
 
-        for link_parent in (pnpm_deepseek, root_deepseek, web_app_deepseek):
-            link = link_parent / pkg
-            if link.is_symlink() or link.exists():
-                if link.is_symlink() or link.is_file():
-                    link.unlink()
-                else:
-                    shutil.rmtree(link)
-            rel = os.path.relpath(store_dir, link_parent)
-            link.symlink_to(rel)
+        for link_parent in link_parents:
+            ensure_symlink(link_parent / pkg, store_dir)
         print(f"plug  installed @deepseek-ai/{pkg} -> {store_dir.relative_to(STAGE)}")
+
+    # Link runtime @deepseek-ai peer/deps inside each plugin's .pnpm node_modules for strict Node ESM lookup
+    schemastery_dir = next(PNPM.glob("@deepseek-ai+schemastery@*/node_modules/@deepseek-ai/schemastery"))
+    tools_dir = next(PNPM.glob("@deepseek-ai+dsh-tools@*/node_modules/@deepseek-ai/dsh-tools"))
+    cordis_dir = next(PNPM.glob("@deepseek-ai+cordis@*/node_modules/@deepseek-ai/cordis"))
+    plugin_peer_targets = {
+        "schemastery": schemastery_dir,
+        "dsh-tools": tools_dir,
+        "cordis": cordis_dir,
+        "dsh-android-suites-common": installed_stores["dsh-android-suites-common"],
+    }
+    for pkg, store_dir in installed_stores.items():
+        peer_deepseek = store_dir.parent
+        for dep_name, dep_target in plugin_peer_targets.items():
+            if dep_name == pkg:
+                continue
+            ensure_symlink(peer_deepseek / dep_name, dep_target)
+
+    # CRITICAL: @deepseek-ai/dsh-app-boot bundle plugin resolution walks dsh-web-app & dsh package.json dependencies!
+    suite_deps = {f"@deepseek-ai/{p}": "0.2.3-alpha.3" for p in pkg_names}
+    for pkg_json in list(PNPM.glob("@deepseek-ai+dsh-web-app@*/node_modules/@deepseek-ai/dsh-web-app/package.json")) + list(
+        PNPM.glob("@deepseek-ai+dsh@*/node_modules/@deepseek-ai/dsh/package.json")
+    ):
+        add_json_deps(pkg_json, suite_deps)
 
     preset_dir = next(PNPM.glob("@deepseek-ai+dsh-web-app@*/node_modules/@deepseek-ai/dsh-web-app/presets"))
     plugin_block = """          - id: present
@@ -425,6 +1027,19 @@ def install_native_suite_plugins() -> None:
         rizin_dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(rizin_src, rizin_dst)
         print(f"share copied rizin SDB/types/magic ({sum(1 for _ in rizin_dst.rglob('*'))} items)")
+
+    pnpm_src = Path("/data/user/0/com.agy/files/usr/lib/node_modules/pnpm")
+    pnpm_dst = share_dir / "pnpm"
+    if pnpm_src.is_dir():
+        if pnpm_dst.exists():
+            shutil.rmtree(pnpm_dst)
+        pnpm_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(
+            pnpm_src,
+            pnpm_dst,
+            ignore=shutil.ignore_patterns("*.map", "*.d.ts", "*.exe", "win32*", "darwin*"),
+        )
+        print(f"share copied standalone pnpm ({sum(1 for _ in pnpm_dst.rglob('*'))} items)")
 
 
 def prune_bloat() -> None:

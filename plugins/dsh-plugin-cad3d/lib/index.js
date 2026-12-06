@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
 import z from "@deepseek-ai/schemastery";
 import { ToolArgsError, defineTool } from "@deepseek-ai/dsh-tools";
 import {
@@ -185,6 +185,7 @@ export async function apply(ctx, config) {
 			async execute(args, exec) {
 				const cwd = args.sandbox ? ensureSandboxDir("cad3d") : await resolveWorkspaceCwd(ctx, exec);
 				const outPath = resolvePathIn(cwd, args.outputFile);
+				mkdirSync(dirname(outPath), { recursive: true });
 				let scadPath = args.scadFile ? resolvePathIn(cwd, args.scadFile) : "";
 				const code = args.scadCode ?? (args.template ? PARAMETRIC_TEMPLATES[args.template] : undefined);
 				if (!scadPath) {
@@ -254,6 +255,7 @@ export async function apply(ctx, config) {
 				}
 				if (!args.outputFile) throw new ToolArgsError(["outputFile is required for convert"]);
 				const outPath = resolvePathIn(cwd, args.outputFile);
+				mkdirSync(dirname(outPath), { recursive: true });
 				const cli = ["convert", inPath, outPath, ...(args.formatId ? [args.formatId] : [])];
 				const res = await runBinary("dsh-cad-convert", cli, { cwd, timeoutMs: config.timeoutMs, signal: exec.signal });
 				return suiteResult(res.ok, `Converted ${basename(inPath)} -> ${basename(outPath)}`, res.ok ? JSON.parse(res.stdout) : res.stderr);
@@ -286,6 +288,7 @@ export async function apply(ctx, config) {
 				const baseOut = args.outPrefix
 					? resolvePathIn(cwd, args.outPrefix)
 					: join(ensureSandboxDir("cad3d", "previews"), basename(inPath, extname(inPath)));
+				mkdirSync(dirname(baseOut), { recursive: true });
 				const svgPath = `${baseOut}.svg`;
 				const htmlPath = `${baseOut}.html`;
 				writeFileSync(svgPath, renderOrthographicSvg(tris), "utf8");
