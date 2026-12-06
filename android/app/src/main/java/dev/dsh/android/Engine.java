@@ -565,7 +565,23 @@ public final class Engine {
     }
 
     private void extractTarGzFromAsset(String assetName, File destRoot, long totalEntries) throws Exception {
-        String rootPrefix = destRoot.getCanonicalPath() + File.separator;
+        File canonicalRoot = destRoot.getCanonicalFile();
+        String rootAbs = canonicalRoot.getPath();
+        String rootPrefix = rootAbs.endsWith(File.separator) ? rootAbs : (rootAbs + File.separator);
+        try (InputStream assetIn = app.getAssets().open(assetName)) {
+            extractTarGzStream(assetIn, canonicalRoot, rootPrefix, totalEntries, pct ->
+                    updateState(State.PREPARING,
+                            "Unpacking DeepSeek Harness (" + pct + "%)…",
+                            pct, 0, null, null));
+        }
+    }
+
+    interface ProgressCallback {
+        void onPercent(int pct);
+    }
+
+    static long extractTarGzStream(InputStream rawIn, File canonicalRoot, String rootPrefix,
+                                   long totalEntries, ProgressCallback progress) throws Exception {
         byte[] header = new byte[512];
         byte[] copyBuf = new byte[32768];
         String nextLongName = null;
@@ -575,8 +591,7 @@ public final class Engine {
         long count = 0;
         int lastReportedPct = 4;
 
-        try (InputStream assetIn = app.getAssets().open(assetName);
-             BufferedInputStream bufIn = new BufferedInputStream(assetIn, 65536);
+        try (BufferedInputStream bufIn = new BufferedInputStream(rawIn, 65536);
              GZIPInputStream gzIn = new GZIPInputStream(bufIn, 65536)) {
 
             while (readFully(gzIn, header, 512)) {
@@ -645,7 +660,7 @@ public final class Engine {
                     continue;
                 }
 
-                File targetFile = safeLexicalResolve(destRoot, rootPrefix, name);
+                File targetFile = safeLexicalResolve(canonicalRoot, rootPrefix, name);
                 if (type == '5') {
                     if (!targetFile.isDirectory() && !targetFile.mkdirs()) {
                         throw new IOException("mkdir failed: " + targetFile);
@@ -664,7 +679,7 @@ public final class Engine {
                     String cleanTarget = linkName;
                     while (cleanTarget.startsWith("./")) cleanTarget = cleanTarget.substring(2);
                     while (cleanTarget.startsWith("/")) cleanTarget = cleanTarget.substring(1);
-                    File linkedSrc = safeLexicalResolve(destRoot, rootPrefix, cleanTarget);
+                    File linkedSrc = safeLexicalResolve(canonicalRoot, rootPrefix, cleanTarget);
                     Os.link(linkedSrc.getAbsolutePath(), targetFile.getAbsolutePath());
                     skipFully(gzIn, size);
                     skipPadding(gzIn, size);
@@ -692,17 +707,16 @@ public final class Engine {
                 }
 
                 count++;
-                if ((count & 511) == 0) {
+                if ((count & 511) == 0 && progress != null) {
                     int pct = (int) Math.min(82, 5 + (count * 77) / totalEntries);
                     if (pct > lastReportedPct) {
                         lastReportedPct = pct;
-                        updateState(State.PREPARING,
-                                "Unpacking DeepSeek Harness (" + pct + "%)…",
-                                pct, 0, null, null);
+                        progress.onPercent(pct);
                     }
                 }
             }
         }
+        return count;
     }
 
     private static File safeLexicalResolve(File root, String rootPrefix, String relPath) throws IOException {
@@ -721,8 +735,8 @@ public final class Engine {
         for (String seg : clean) {
             cur = new File(cur, seg);
         }
-        String joined = cur.getAbsolutePath();
-        if (!joined.equals(root.getAbsolutePath()) && !joined.startsWith(rootPrefix)) {
+        String joined = cur.getPath();
+        if (!joined.equals(root.getPath()) && !joined.startsWith(rootPrefix)) {
             throw new IOException("Tar path escape blocked: " + relPath);
         }
         return cur;

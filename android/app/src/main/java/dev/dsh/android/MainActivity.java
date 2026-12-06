@@ -199,7 +199,8 @@ public final class MainActivity extends Activity implements Engine.Listener {
         splashError.setGravity(Gravity.CENTER);
         splashError.setPadding(0, Ui.dp(this, 14), 0, 0);
         splashError.setVisibility(View.GONE);
-        card.addView(splashError);
+        card.addView(splashError, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         errorActions = Ui.row(this);
         errorActions.setGravity(Gravity.CENTER);
@@ -210,7 +211,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
         retry.setOnClickListener(v -> engine.restart());
         TextView viewLogs = bootPillButton("Logs", false);
         viewLogs.setOnClickListener(v -> startActivity(new Intent(this, LogsActivity.class)));
-        TextView openBrowser = bootPillButton("Open Browser", false);
+        TextView openBrowser = bootPillButton("Browser", false);
         openBrowser.setOnClickListener(v -> {
             String u = engine.entryUrl();
             if (u != null) openExternal(Uri.parse(u));
@@ -222,10 +223,11 @@ public final class MainActivity extends Activity implements Engine.Listener {
         errorActions.addView(retry);
         errorActions.addView(viewLogs, lp);
         errorActions.addView(openBrowser, lp);
-        card.addView(errorActions);
+        card.addView(errorActions, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         container.addView(card, cardParams);
         return container;
     }
@@ -233,6 +235,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private TextView bootPillButton(String label, boolean primary) {
         TextView btn = Ui.text(this, label, 13,
                 primary ? Color.WHITE : Ui.color(this, R.color.boot_text));
+        btn.setSingleLine(true);
         btn.setGravity(Gravity.CENTER);
         btn.setPadding(Ui.dp(this, 14), Ui.dp(this, 9), Ui.dp(this, 14), Ui.dp(this, 9));
         GradientDrawable bg = Ui.rounded(this,
