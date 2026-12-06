@@ -1,0 +1,20 @@
+{
+  "name": "@deepseek-ai/dsh-plugin-video",
+  "version": "0.2.3-alpha.3",
+  "description": "Native ARM64 Nonlinear Video & Audio Editing Studio + Isolated Timeline Sandbox (FFmpeg 9.1 / FFprobe) for DeepSeek Harness",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/dsh-android-suites-common": "0.2.3-alpha.3",
+    "@deepseek-ai/schemastery": "~3.20.0-alpha.2"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/cordis": "~4.2.0-alpha.2"
+  }
+}

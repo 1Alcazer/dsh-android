@@ -1,6 +1,7 @@
 package dev.dsh.android;
 
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
@@ -13,6 +14,10 @@ import android.os.PowerManager;
 /**
  * Foreground service keeping the on-device Bionic ARM64 Node engine active while
  * streaming agent turns, running background subagents, or editing projects.
+ *
+ * <p>Uses {@code specialUse} on Android 14+ to avoid the 6-hour {@code dataSync} limit,
+ * guards foreground promotion and notification updates defensively for OEM ROMs, and never
+ * cancels itself synchronously inside {@link #onCreate()}.</p>
  */
 public final class EngineService extends Service implements Engine.Listener {
     private static final int NOTIFICATION_ID = 1001;
@@ -21,18 +26,27 @@ public final class EngineService extends Service implements Engine.Listener {
 
     private PowerManager.WakeLock wakeLock;
     private Engine engine;
+    private volatile boolean foreground;
+    private volatile boolean explicitStop;
 
     public static void start(Context context) {
-        Intent intent = new Intent(context, EngineService.class).setAction(ACTION_START);
-        if (Build.VERSION.SDK_INT >= 26) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
+        try {
+            Intent intent = new Intent(context, EngineService.class).setAction(ACTION_START);
+            if (Build.VERSION.SDK_INT >= 26) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Throwable error) {
+            LogStore.append("EngineService", "start skipped: " + error.getMessage());
         }
     }
 
     public static void stop(Context context) {
-        context.stopService(new Intent(context, EngineService.class));
+        try {
+            context.stopService(new Intent(context, EngineService.class));
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -46,10 +60,12 @@ public final class EngineService extends Service implements Engine.Listener {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_STOP.equals(action)) {
+            explicitStop = true;
             if (engine != null) engine.stop();
             stopSelfCleanly();
             return START_NOT_STICKY;
         }
+        explicitStop = false;
         promoteForeground(buildNotification(
                 engine != null ? engine.state() : Engine.State.STARTING,
                 engine != null ? engine.statusMessage() : getString(R.string.engine_preparing)));
@@ -58,11 +74,17 @@ public final class EngineService extends Service implements Engine.Listener {
     }
 
     private void promoteForeground(Notification notification) {
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            foreground = true;
+        } catch (Throwable error) {
+            foreground = false;
+            LogStore.append("EngineService", "foreground start refused: " + error);
         }
     }
 
@@ -80,13 +102,13 @@ public final class EngineService extends Service implements Engine.Listener {
         if (state == Engine.State.RUNNING && engine != null && engine.port() > 0) {
             title = "DeepSeek Harness · port " + engine.port();
         } else if (state == Engine.State.PREPARING) {
-            title = "Preparing native engine";
+            title = "Loading DeepSeek Harness";
         } else {
-            title = "Starting DeepSeek Harness";
+            title = "DeepSeek Harness";
         }
         String text = (message != null && !message.isEmpty())
                 ? message
-                : getString(R.string.app_subtitle);
+                : getString(R.string.engine_preparing);
 
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, App.CHANNEL_ENGINE)
@@ -96,9 +118,13 @@ public final class EngineService extends Service implements Engine.Listener {
                 .setContentText(text)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_SERVICE)
                 .setContentIntent(contentPending)
                 .addAction(new Notification.Action.Builder(
-                        null, "Stop", stopPending).build());
+                        android.R.drawable.ic_menu_close_clear_cancel,
+                        "Stop",
+                        stopPending).build());
         return builder.build();
     }
 
@@ -108,12 +134,15 @@ public final class EngineService extends Service implements Engine.Listener {
     }
 
     private void acquireWakeLock() {
-        if (wakeLock != null && wakeLock.isHeld()) return;
-        PowerManager pm = getSystemService(PowerManager.class);
-        if (pm == null) return;
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DshAndroid::EngineWakeLock");
-        wakeLock.setReferenceCounted(false);
-        wakeLock.acquire();
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) return;
+            PowerManager pm = getSystemService(PowerManager.class);
+            if (pm == null) return;
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DshAndroid::EngineWakeLock");
+            wakeLock.setReferenceCounted(false);
+            wakeLock.acquire();
+        } catch (Throwable ignored) {
+        }
     }
 
     private void releaseWakeLock() {
@@ -126,24 +155,37 @@ public final class EngineService extends Service implements Engine.Listener {
     }
 
     private void stopSelfCleanly() {
+        foreground = false;
         releaseWakeLock();
-        if (Build.VERSION.SDK_INT >= 24) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-        } else {
-            stopForeground(true);
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                @SuppressWarnings("deprecation")
+                boolean remove = true;
+                stopForeground(remove);
+            }
+        } catch (Throwable ignored) {
         }
         stopSelf();
     }
 
     @Override
     public void onState(Engine.State state, String message, int progressPercent) {
-        if (state == Engine.State.STOPPED || state == Engine.State.FAILED) {
+        if (!foreground && state != Engine.State.RUNNING) {
+            return;
+        }
+        if ((state == Engine.State.STOPPED || state == Engine.State.FAILED) && (explicitStop || foreground)) {
             stopSelfCleanly();
             return;
         }
-        android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
-        if (nm != null) {
-            nm.notify(NOTIFICATION_ID, buildNotification(state, message));
+        if (!foreground) return;
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) {
+                nm.notify(NOTIFICATION_ID, buildNotification(state, message));
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -151,6 +193,7 @@ public final class EngineService extends Service implements Engine.Listener {
     public void onDestroy() {
         if (engine != null) engine.removeListener(this);
         releaseWakeLock();
+        foreground = false;
         super.onDestroy();
     }
 

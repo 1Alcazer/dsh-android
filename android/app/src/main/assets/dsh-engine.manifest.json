@@ -6,9 +6,9 @@
   "arch": "arm64-v8a",
   "nodeVersion": "26.14.0",
   "entry": "node_modules/@deepseek-ai/dsh/lib/bin.js",
-  "sha256": "5ba422af490debbaa576a738859ff680af24343ea33f173b77bafb0f17abeba6",
-  "archiveBytes": 64985570,
-  "unpackedBytes": 261547009,
-  "entries": 38834,
-  "symlinks": 3510
+  "sha256": "1523111153058a7029aba3074fc7a791b6796533bb5046412c3310acbde0150f",
+  "archiveBytes": 68040217,
+  "unpackedBytes": 270798998,
+  "entries": 39296,
+  "symlinks": 3525
 }

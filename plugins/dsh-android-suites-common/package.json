@@ -1,0 +1,16 @@
+{
+  "name": "@deepseek-ai/dsh-android-suites-common",
+  "version": "0.2.3-alpha.3",
+  "description": "Shared Bionic ARM64 binary resolution, sandbox directory management, and Cordis tool schema helpers",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/cordis": "~4.2.0-alpha.2"
+  }
+}

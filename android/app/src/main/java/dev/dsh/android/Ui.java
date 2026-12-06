@@ -323,16 +323,19 @@ public final class Ui {
 
     public static void insets(Activity activity, View root) {
         if (Build.VERSION.SDK_INT >= 30) {
-            activity.getWindow().setDecorFitsSystemWindows(false);
-            activity.getWindow().setStatusBarColor(Color.TRANSPARENT);
-            activity.getWindow().setNavigationBarColor(Color.TRANSPARENT);
-            root.setOnApplyWindowInsetsListener((view, windowInsets) -> {
-                android.graphics.Insets bars = windowInsets.getInsets(
-                        WindowInsets.Type.systemBars());
-                android.graphics.Insets ime = windowInsets.getInsets(WindowInsets.Type.ime());
-                view.setPadding(0, bars.top, 0, Math.max(bars.bottom, ime.bottom));
-                return windowInsets;
-            });
+            try {
+                activity.getWindow().setDecorFitsSystemWindows(false);
+                activity.getWindow().setStatusBarColor(Color.TRANSPARENT);
+                activity.getWindow().setNavigationBarColor(Color.TRANSPARENT);
+                root.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+                    android.graphics.Insets bars = windowInsets.getInsets(
+                            WindowInsets.Type.systemBars());
+                    android.graphics.Insets ime = windowInsets.getInsets(WindowInsets.Type.ime());
+                    view.setPadding(0, bars.top, 0, Math.max(bars.bottom, ime.bottom));
+                    return windowInsets;
+                });
+            } catch (Throwable ignored) {
+            }
         }
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Compile, DEX, package, 16KB-align, sign, and verify DSH Android ARM64 APK
-for DeepSeek Harness 0.2.3-alpha.3.
+Compile, DEX, package, align, sign, and verify DeepSeek Harness Android ARM64 APK
+matching @deepseek-ai/dsh@0.2.3-alpha.3 with authentic launcher/boot assets and
+full native Bionic suites.
 """
 
 from __future__ import annotations
@@ -13,7 +14,6 @@ import struct
 import subprocess
 import time
 import zipfile
-import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 ANDROID = ROOT / "android"
@@ -32,6 +32,9 @@ ANDROID_JAR = Path("/data/user/0/com.agy/files/.gemini/antigravity-app/scratch/d
 KEYSTORE = Path("/data/user/0/com.agy/files/.gemini/antigravity-app/scratch/android-debug.keystore")
 MIN_API = "26"
 
+DEFAULT_TIME = (2020, 1, 1, 0, 0, 0)
+PADDING_ID = 0xD935
+
 
 def run(cmd: list[str], env: dict[str, str] | None = None) -> None:
     print("+", " ".join(str(x) for x in cmd))
@@ -47,119 +50,89 @@ def load_env() -> dict[str, str]:
     return env
 
 
+def pad_for(zf: zipfile.ZipFile, name: str, align: int) -> bytes:
+    """Return an Android 0xD935 extra field aligning entry data to `align` bytes."""
+    name_len = len(name.encode("utf-8"))
+    base = zf.fp.tell() + 30 + name_len + 4
+    padding = (align - (base % align)) % align
+    return struct.pack("<HH", PADDING_ID, padding) + b"\x00" * padding
+
+
+def add_entry(zf: zipfile.ZipFile, name: str, data: bytes, compress: bool, align: int = 4) -> None:
+    info = zipfile.ZipInfo(name, date_time=DEFAULT_TIME)
+    info.compress_type = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
+    info.external_attr = 0o644 << 16
+    info.create_system = 3
+    if not compress:
+        info.extra = pad_for(zf, name, align)
+    zf.writestr(info, data)
+
+
 def write_aligned_apk(res_apk: Path, dex_files: list[Path], out_apk: Path) -> None:
-    entries: list[tuple[str, bytes, bool, int]] = []
+    with zipfile.ZipFile(res_apk, "r") as base:
+        base_entries = {
+            info.filename: base.read(info.filename)
+            for info in base.infolist()
+            if not info.is_dir()
+        }
 
-    # 1. Resources from aapt2 link
-    with zipfile.ZipFile(res_apk, "r") as zin:
-        for info in zin.infolist():
-            raw = zin.read(info.filename)
-            stored = info.filename == "resources.arsc" or info.compress_type == zipfile.ZIP_STORED
-            align = 4 if stored else 1
-            entries.append((info.filename, raw, stored, align))
+    if out_apk.exists():
+        out_apk.unlink()
 
-    # 2. DEX files
-    for dex in sorted(dex_files):
-        entries.append((dex.name, dex.read_bytes(), False, 1))
+    with zipfile.ZipFile(out_apk, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as out:
+        # AndroidManifest.xml and resources.arsc MUST come first, stored uncompressed and 4-byte aligned.
+        for name in ("AndroidManifest.xml", "resources.arsc"):
+            if name not in base_entries:
+                raise SystemExit(f"Missing required entry {name} in {res_apk}")
+            add_entry(out, name, base_entries[name], compress=False, align=4)
 
-    # 3. Assets (skip temporary files; store already-compressed .tar.gz uncompressed + 4-aligned)
-    for f in sorted(ASSETS_DIR.rglob("*")):
-        if not f.is_file() or f.name.endswith(".tmp"):
-            continue
-        rel = f"assets/{f.relative_to(ASSETS_DIR).as_posix()}"
-        already_compressed = f.suffix in (".gz", ".png", ".jpg", ".woff2")
-        entries.append((rel, f.read_bytes(), already_compressed, 4 if already_compressed else 1))
+        for name in sorted(base_entries):
+            if name in ("AndroidManifest.xml", "resources.arsc"):
+                continue
+            add_entry(out, name, base_entries[name], compress=True)
 
-    # 4. Native ARM64 shared libraries (16 KB page-aligned, stored uncompressed for extractNativeLibs)
-    for so in sorted(JNI_ARM64.glob("*.so")):
-        rel = f"lib/arm64-v8a/{so.name}"
-        entries.append((rel, so.read_bytes(), True, 16384))
+        for dex in sorted(dex_files):
+            add_entry(out, dex.name, dex.read_bytes(), compress=True)
 
-    cd_records: list[tuple[bytes, int, int, int, int, int]] = []
-    with open(out_apk, "wb") as fh:
-        for name, raw, store_uncompressed, align in entries:
-            if store_uncompressed:
-                comp_method = 0
-                payload = raw
-            else:
-                comp_method = 8
-                co = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
-                payload = co.compress(raw) + co.flush()
-                if len(payload) >= len(raw):
-                    comp_method = 0
-                    payload = raw
-                    align = max(align, 4)
+        for f in sorted(ASSETS_DIR.rglob("*")):
+            if not f.is_file() or f.name.endswith(".tmp"):
+                continue
+            rel = f"assets/{f.relative_to(ASSETS_DIR).as_posix()}"
+            already_compressed = f.suffix in (".gz", ".png", ".jpg", ".woff2")
+            add_entry(out, rel, f.read_bytes(), compress=not already_compressed, align=4)
 
-            crc = zlib.crc32(raw) & 0xFFFFFFFF
-            name_b = name.encode("utf-8")
-            offset = fh.tell()
-
-            pad_len = 0
-            if align > 1:
-                data_pos = offset + 30 + len(name_b)
-                rem = data_pos % align
-                if rem != 0:
-                    pad_len = align - rem
-                if 0 < pad_len < 6:
-                    pad_len += align
-
-            if pad_len >= 6:
-                extra = struct.pack("<HHH", 0xD935, pad_len - 4, align) + b"\x00" * (pad_len - 6)
-            else:
-                extra = b""
-
-            lh = struct.pack(
-                "<IHHHHHIIIHH",
-                0x04034B50, 20, 0x0800, comp_method, 0, 0x5421,
-                crc, len(payload), len(raw), len(name_b), len(extra),
-            )
-            fh.write(lh)
-            fh.write(name_b)
-            fh.write(extra)
-            fh.write(payload)
-
-            cd_records.append((name_b, comp_method, crc, len(payload), len(raw), offset))
-
-        cd_offset = fh.tell()
-        for name_b, comp_method, crc, csz, rsz, offset in cd_records:
-            cd = struct.pack(
-                "<IHHHHHHIIIHHHHHII",
-                0x02014B50, 20, 20, 0x0800, comp_method, 0, 0x5421,
-                crc, csz, rsz, len(name_b), 0, 0, 0, 0, 0, offset,
-            )
-            fh.write(cd)
-            fh.write(name_b)
-
-        cd_size = fh.tell() - cd_offset
-        eocd = struct.pack(
-            "<IHHHHIIH",
-            0x06054B50, 0, 0, len(cd_records), len(cd_records), cd_size, cd_offset, 0,
-        )
-        fh.write(eocd)
+        # android:extractNativeLibs="true" extracts .so files onto nativeLibraryDir at install time,
+        # so DEFLATED .so entries shrink the APK by ~3x while keeping on-disk 16 KB ELF LOAD alignment.
+        for so in sorted(JNI_ARM64.glob("*.so")):
+            rel = f"lib/arm64-v8a/{so.name}"
+            add_entry(out, rel, so.read_bytes(), compress=True)
 
 
 def verify_alignment(apk_path: Path) -> None:
     bad: list[str] = []
-    so_count = 0
     with open(apk_path, "rb") as fh, zipfile.ZipFile(fh, "r") as zf:
         for info in zf.infolist():
-            if info.filename.startswith("lib/") and info.filename.endswith(".so"):
-                so_count += 1
-                fh.seek(info.header_offset)
-                sig, _, _, _, _, _, _, _, _, nlen, xlen = struct.unpack("<IHHHHHIIIHH", fh.read(30))
-                assert sig == 0x04034B50
-                data_off = info.header_offset + 30 + nlen + xlen
-                if info.compress_type != zipfile.ZIP_STORED or (data_off % 16384) != 0:
-                    bad.append(f"{info.filename}: method={info.compress_type}, data_off={data_off} (%16384={data_off % 16384})")
-            elif info.filename == "resources.arsc":
+            if info.filename in ("AndroidManifest.xml", "resources.arsc") or info.filename.endswith(".tar.gz"):
                 fh.seek(info.header_offset)
                 _, _, _, _, _, _, _, _, _, nlen, xlen = struct.unpack("<IHHHHHIIIHH", fh.read(30))
                 data_off = info.header_offset + 30 + nlen + xlen
                 if info.compress_type != zipfile.ZIP_STORED or (data_off % 4) != 0:
-                    bad.append(f"resources.arsc: method={info.compress_type}, data_off={data_off}")
+                    bad.append(f"{info.filename}: method={info.compress_type}, data_off={data_off}")
+
+    # Verify all on-disk ELF LOAD segments are >= 16 KB aligned
+    so_count = 0
+    for so in sorted(JNI_ARM64.glob("*.so")):
+        so_count += 1
+        ph = subprocess.check_output(["llvm-readelf", "-lW", str(so)], text=True)
+        for line in ph.splitlines():
+            if line.strip().startswith("LOAD"):
+                align = int(line.split()[-1], 16)
+                if align < 0x4000:
+                    bad.append(f"{so.name}: ELF LOAD p_align={hex(align)} < 0x4000")
+
     if bad:
         raise RuntimeError("Alignment verification failed:\n" + "\n".join(bad))
-    print(f"Verified 16KB (.so) + 4B (resources.arsc) alignment across {so_count} shared libs cleanly.")
+    print(f"Verified 4B STORED (Manifest/resources/.tar.gz) + 16KB ELF p_align across {so_count} shared libs cleanly.")
 
 
 def build() -> None:
@@ -236,8 +209,10 @@ def build() -> None:
     dex_files = list(dex_dir.glob("*.dex"))
     write_aligned_apk(res_apk, dex_files, aligned_apk)
 
-    # 6. Sign with apksigner v2+v3 (keep v1 disabled? wait: enable v1+v2+v3 or v2+v3 cleanly for minSdk 26 -> v2+v3 is smaller and faster!)
+    # 6. Sign with apksigner v2+v3
     tmp_signed = OUTPUT_APK.with_suffix(".apk.tmp")
+    if tmp_signed.exists():
+        tmp_signed.unlink()
     run(
         [
             "apksigner", "sign",
@@ -245,9 +220,11 @@ def build() -> None:
             "--ks-key-alias", "androiddebugkey",
             "--ks-pass", "pass:android",
             "--key-pass", "pass:android",
+            "--min-sdk-version", MIN_API,
             "--v1-signing-enabled", "false",
             "--v2-signing-enabled", "true",
             "--v3-signing-enabled", "true",
+            "--v4-signing-enabled", "false",
             "--out", str(tmp_signed),
             str(aligned_apk),
         ],

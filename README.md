@@ -1,6 +1,6 @@
-# DSH Android (`dev.dsh.android`)
+# DeepSeek Harness Android (`dev.dsh.android`)
 
-Full **DeepSeek Harness (`@deepseek-ai/dsh@0.2.3-alpha.3` + Cordis `4.2.0-alpha.2`)** running **100% natively on Android ARM64 (Bionic ELF64)** at hardware speed—no `proot`, no glibc container, W^X `targetSdk=35` compliant, 16 KB page-aligned, with unrestricted non-root workstation & `uid=2000` Shizuku/ADB escalation bridges.
+Full **DeepSeek Harness (`@deepseek-ai/dsh@0.2.3-alpha.3` + Cordis `4.2.0-alpha.2`)** running **100% natively on Android ARM64 (Bionic ELF64)** at hardware speed—no `proot`, no glibc container, W^X `targetSdk=35` compliant, 16 KB ELF page-aligned, authentic DeepSeek Harness `0.2.3-alpha` whale icon & boot surface, with built-in native Cordis domain suites and `uid=2000` Shizuku/ADB escalation bridges.
 
 ## Architecture
 
@@ -13,25 +13,27 @@ Full **DeepSeek Harness (`@deepseek-ai/dsh@0.2.3-alpha.3` + Cordis `4.2.0-alpha.
     - `libdsh_koffi.so` — C/ARM64-asm dynamic FFI (`koffi` with `syscall(__NR_statx)` Android shim)
     - `libdsh_landlock_run.so` — native static/PIE Landlock binary
     - `libdsh_android_host.so` — JNI hardware telemetry, Conscrypt/system CA bundle builder, W^X symlink setup, process-group cleanup
+    - `libdsh_cad_convert.so` — native C++ Assimp 3D CAD converter & mesh topology/volume analyzer
     - `libdsh_ctl.so` — fast native C11 CLI client (`dsh-ctl`, `xdg-open`, `open`)
   - **Bundled ARM64 Bionic Workstation**: `libbusybox_cli.so` (150+ UNIX applets), `libcurl_cli.so`, `libsqlite3_cli.so`, `libjq_cli.so`, `libzip_cli.so`, `libunzip_cli.so`, `libadb.so` (ADB 37.0.0)
-- **Unrestricted Non-Root Execution**
-  - Defaults `DSH_PERMISSION_MODE=danger-full-access` (toggleable in Android Settings) so filesystem and bash tools operate directly across `/storage/emulated/0`, `$DSH_HOME`, and active workspaces with zero container stalls.
-  - `@deepseek-ai/dsh-sandbox-local` is patched to pass commands cleanly inside Android's per-app UID sandbox even if `workspace-write` or `read-only` mode is selected in the UI.
-- **Zero-Root `uid=2000` System Control (`dsh-ctl`)**
-  - `DshControlServer` binds `127.0.0.1:0` with a per-session Bearer token (`DSH_ANDROID_CTL_URL`, `DSH_ANDROID_CTL_TOKEN`):
-    - `dsh-ctl status` — battery, thermal, storage, RAM/CPU, Shizuku & ADB status
-    - `dsh-ctl sys "<cmd>"` — executes commands under `uid=2000(shell)` automatically via pure-Binder `ShizukuBridge` or paired on-device Wireless Debugging (`AdbBridge` + `libadb.so`)
-    - `dsh-ctl notify`, `dsh-ctl toast`, `dsh-ctl clipboard get|set`, `dsh-ctl open` (`DshFileProvider`), `dsh-ctl speak`
-- **WebView Anti-Freeze Optimization**
-  - Disables expensive `backdrop-filter` pixel readbacks on coarse/touch displays while preserving hardware-accelerated streaming, `RENDERER_PRIORITY_IMPORTANT`, `interactive-widget=resizes-content`, multi-file uploads, `blob:` downloads, mic permissions, and renderer recovery.
+- **4 Native Built-in Cordis Suites (`plugins/` -> wired directly into `standard`, `cordis`, `ptc` presets)**
+  - **`@deepseek-ai/dsh-plugin-github`** (`gh 2.106`, `git 2.56`, OpenSSH `10.6p2` `ssh`/`ssh-keygen`/`scp`/`sftp`, direct GitHub REST API): persistent PAT & SSH auth, full Git workflows, repo CRUD & Contents API read/write, PR/Issue/Gist control, GitHub Actions dispatch/runs, and GitHub Releases + binary asset upload.
+  - **`@deepseek-ai/dsh-plugin-cad3d`** (`openscad 2026.10` + CGAL/Boost/Eigen + MCAD library, Assimp 6 `dsh-cad-convert`, isolated `$DSH_SANDBOX_ROOT/cad3d`): parametric CSG modeling (`STL`/`OFF`/`AMF`/`DXF`/`SVG`), mesh volume/bounds calculation, multi-format conversion (`GLB`/`GLTF`/`OBJ`/`PLY`/`DAE`/`FBX`/`3MF`/`STP`), isometric SVG & offline interactive 3D HTML viewer.
+  - **`@deepseek-ai/dsh-plugin-video`** (`ffmpeg 9.1`, `ffprobe 9.1`, H.264/HEVC/AV1/VP9/Opus/ASS, isolated `$DSH_SANDBOX_ROOT/video`): deep media probing, trim/concat/xfade transitions, crop/scale/speed, PiP overlays, audio mixing, subtitle burn-in, custom `filter_complex` pipelines, storyboards, and sandbox management.
+  - **`@deepseek-ai/dsh-plugin-re`** (`rizin 0.9.1`, `rz-bin`/`rz-asm`/`rz-diff`/`rz-ax`/`rz-find`/`rz-hash`, `yara 4.6`, isolated `$DSH_SANDBOX_ROOT/re` & `/data/local/tmp/dsh-re-sandbox` via `dsh-ctl sys`): binary/APK static triage, function/xref disassembly, multi-arch asm/disasm, binary diffing, copy-on-sandbox patching, inline YARA scanning, and non-root `uid=2000` sandbox execution.
+- **Unrestricted Non-Root Execution & Zero-Root `uid=2000` Control**
+  - Defaults `DSH_PERMISSION_MODE=danger-full-access` and patches `@deepseek-ai/dsh-sandbox-local` for smooth Android UID execution.
+  - `DshControlServer` + `ShizukuBridge` + `AdbBridge` provide `dsh-ctl sys`, clipboard, notifications, TTS, telemetry, and file intents.
+- **Crash-Resilient Android Shell & Authentic Upstream Branding**
+  - Uses official DeepSeek Harness whale launcher icons and crisp `#FFFFFF` `HARNESS` boot card matching `@deepseek-ai/dsh-web-frontend`.
+  - Uses `specialUse` foreground service lifecycle, deferred post-frame WebView startup, and `CrashActivity` diagnostic capture.
 
 ## Repository Layout
 
-- `android/app/src/main/java/dev/dsh/android/` — Java UI, foreground engine lifecycle, Shizuku/ADB/HTTP bridges
+- `android/app/src/main/java/dev/dsh/android/` — Java UI (`MainActivity`, `CrashActivity`, `SettingsActivity`, `LogsActivity`, `AboutActivity`), foreground engine lifecycle, Shizuku/ADB/HTTP bridges
 - `android/app/src/main/java/moe/shizuku/api/` — Parcelable Shizuku Binder carrier (`BinderContainer`)
-- `android/app/src/main/cpp/` — `dsh_android_host.c` & `dsh_ctl.c`
-- `android/app/src/main/res/` & `assets/` — Material dark UI resources, license notices, provider presets, git templates
+- `android/app/src/main/cpp/` — `dsh_android_host.c`, `dsh_ctl.c`, `dsh_cad_convert.cpp`
+- `plugins/` — Shared common helper + `dsh-plugin-{github,cad3d,video,re}` built-in Cordis plugins
 - `tools/` — `build_native.py`, `stage_workstation.py`, `patch_engine.py`, `pack_engine.py`, `build_apk.py`, `verify_e2e_tar_boot.py`, `verify_subsystems.mjs`
 
 ## Build From Source (Native Android ARM64)

@@ -1,0 +1,20 @@
+{
+  "name": "@deepseek-ai/dsh-plugin-re",
+  "version": "0.2.3-alpha.3",
+  "description": "Native ARM64 Reverse Engineering Suite & Isolated Dynamic Sandbox (Rizin 0.9.1, YARA 4.6, rz-bin/rz-asm/rz-diff/rz-find/rz-ax, APK/ELF analyzer, uid=2000 sandbox)",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/dsh-android-suites-common": "0.2.3-alpha.3",
+    "@deepseek-ai/schemastery": "~3.20.0-alpha.2"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/cordis": "~4.2.0-alpha.2"
+  }
+}

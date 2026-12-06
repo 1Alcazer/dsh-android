@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -40,12 +41,14 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Main WebView shell hosting the local DeepSeek Harness {@code 0.2.3-alpha.3} UI
- * alongside a native loading/error screen and quick-action sheet.
+ * Main native shell matching upstream DeepSeek Harness {@code 0.2.3-alpha} opening/boot UI
+ * and seamlessly handing off to {@code @deepseek-ai/dsh-web-frontend} inside a hardened WebView.
  */
 public final class MainActivity extends Activity implements Engine.Listener {
     private static final int REQ_FILE_CHOOSER = 1001;
@@ -57,8 +60,9 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private FrameLayout root;
     private FrameLayout webContainer;
     private WebView webView;
-    private LinearLayout splashView;
+    private FrameLayout splashView;
     private TextView splashStatus;
+    private ProgressBar splashSpinner;
     private ProgressBar splashProgress;
     private TextView splashError;
     private LinearLayout errorActions;
@@ -69,112 +73,184 @@ public final class MainActivity extends Activity implements Engine.Listener {
     private String pendingSaveMime;
     private String loadedUrl;
     private boolean pageLoaded;
+    private boolean webViewBroken;
+    private boolean bootstrapped;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        engine = Engine.get(this);
+        try {
+            engine = Engine.get(this);
 
-        root = new FrameLayout(this);
-        root.setBackgroundColor(Ui.color(this, R.color.bg));
+            root = new FrameLayout(this);
+            root.setBackgroundColor(Ui.color(this, R.color.boot_bg));
 
-        webContainer = new FrameLayout(this);
-        webContainer.setVisibility(View.GONE);
-        root.addView(webContainer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            webContainer = new FrameLayout(this);
+            webContainer.setBackgroundColor(Ui.color(this, R.color.boot_bg));
+            webContainer.setVisibility(View.GONE);
+            root.addView(webContainer, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        splashView = buildSplashView();
-        root.addView(splashView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            splashView = buildSplashView();
+            root.addView(splashView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        TextView menuBtn = buildFloatingMenuButton();
-        FrameLayout.LayoutParams menuParams = new FrameLayout.LayoutParams(
-                Ui.dp(this, 36), Ui.dp(this, 36), Gravity.TOP | Gravity.END);
-        menuParams.topMargin = Ui.dp(this, 8);
-        menuParams.rightMargin = Ui.dp(this, 10);
-        root.addView(menuBtn, menuParams);
+            TextView menuBtn = buildFloatingMenuButton();
+            FrameLayout.LayoutParams menuParams = new FrameLayout.LayoutParams(
+                    Ui.dp(this, 34), Ui.dp(this, 34), Gravity.TOP | Gravity.END);
+            menuParams.topMargin = Ui.dp(this, 10);
+            menuParams.rightMargin = Ui.dp(this, 12);
+            root.addView(menuBtn, menuParams);
 
-        setContentView(root);
-        Ui.insets(this, root);
-        BackCompat.enable(this, this::handleBackAction);
+            setContentView(root);
+            Ui.insets(this, root);
+            try {
+                BackCompat.enable(this, this::handleBackAction);
+            } catch (Throwable t) {
+                LogStore.append("UI", "BackCompat skipped: " + t);
+            }
 
-        createWebView();
-        requestNotificationsIfNeeded();
+            // Defer heavy WebView & engine bootstrap until frame 1 paints cleanly on screen.
+            root.post(this::bootstrapAfterFirstFrame);
+        } catch (Throwable fatal) {
+            StringWriter sw = new StringWriter();
+            fatal.printStackTrace(new PrintWriter(sw));
+            LogStore.appendRaw(this, "crash.log", "MainActivity.onCreate: " + sw);
+            CrashActivity.launch(this, "main-onCreate", sw.toString());
+            finish();
+        }
+    }
 
+    private void bootstrapAfterFirstFrame() {
+        if (bootstrapped || isFinishing() || isDestroyed()) return;
+        bootstrapped = true;
+        try {
+            createWebView();
+        } catch (Throwable err) {
+            webViewBroken = true;
+            LogStore.append("WebView", "WebView init error: " + err);
+            showError("WebView could not initialize (" + err.getClass().getSimpleName()
+                    + "). You can open the interface in Chrome or view logs.");
+        }
+        try {
+            requestNotificationsIfNeeded();
+        } catch (Throwable ignored) {
+        }
         engine.addListener(this);
         engine.start();
     }
 
-    private LinearLayout buildSplashView() {
-        LinearLayout box = Ui.column(this);
-        box.setBackgroundResource(R.drawable.bg_splash);
-        box.setGravity(Gravity.CENTER);
-        box.setPadding(Ui.dp(this, 32), Ui.dp(this, 32), Ui.dp(this, 32), Ui.dp(this, 32));
+    /**
+     * Authentic DeepSeek Harness 0.2.3-alpha boot screen modeled directly on upstream
+     * {@code @deepseek-ai/dsh-client-web} ({@code _boot_so0he_3}, {@code _card_so0he_24},
+     * {@code _wordmark_so0he_31}, {@code _spinner_so0he_45}, {@code _hint_so0he_39}).
+     */
+    private FrameLayout buildSplashView() {
+        FrameLayout container = new FrameLayout(this);
+        container.setBackgroundColor(Ui.color(this, R.color.boot_bg));
+
+        LinearLayout card = Ui.column(this);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(Ui.dp(this, 32), Ui.dp(this, 24), Ui.dp(this, 32), Ui.dp(this, 24));
 
         ImageView icon = new ImageView(this);
-        icon.setImageResource(R.drawable.ic_launcher);
+        icon.setImageResource(R.drawable.dsh_brand_icon);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(
                 Ui.dp(this, 68), Ui.dp(this, 68));
         iconParams.bottomMargin = Ui.dp(this, 18);
-        box.addView(icon, iconParams);
+        card.addView(icon, iconParams);
 
-        TextView title = Ui.title(this, getString(R.string.app_name));
-        title.setGravity(Gravity.CENTER);
-        box.addView(title);
+        TextView wordmark = Ui.text(this, "HARNESS", 16, Ui.color(this, R.color.boot_text));
+        wordmark.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        wordmark.setLetterSpacing(0.08f);
+        wordmark.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams wordmarkParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wordmarkParams.bottomMargin = Ui.dp(this, 16);
+        card.addView(wordmark, wordmarkParams);
 
-        TextView sub = Ui.text(this, "DeepSeek Harness v0.2.3-alpha.3 · Bionic ARM64",
-                12, Ui.color(this, R.color.text_dim));
-        sub.setGravity(Gravity.CENTER);
-        sub.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 22));
-        box.addView(sub);
+        splashSpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        splashSpinner.setIndeterminate(true);
+        splashSpinner.setIndeterminateTintList(
+                android.content.res.ColorStateList.valueOf(Ui.color(this, R.color.boot_text)));
+        LinearLayout.LayoutParams spinParams = new LinearLayout.LayoutParams(
+                Ui.dp(this, 22), Ui.dp(this, 22));
+        spinParams.bottomMargin = Ui.dp(this, 14);
+        card.addView(splashSpinner, spinParams);
 
         splashProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         splashProgress.setMax(100);
         splashProgress.setProgressTintList(
-                android.content.res.ColorStateList.valueOf(Ui.color(this, R.color.accent)));
+                android.content.res.ColorStateList.valueOf(Ui.color(this, R.color.boot_text)));
         splashProgress.setProgressBackgroundTintList(
-                android.content.res.ColorStateList.valueOf(Ui.color(this, R.color.divider)));
+                android.content.res.ColorStateList.valueOf(Ui.color(this, R.color.boot_border)));
         LinearLayout.LayoutParams progParams = new LinearLayout.LayoutParams(
-                Ui.dp(this, 220), Ui.dp(this, 6));
+                Ui.dp(this, 180), Ui.dp(this, 3));
         progParams.bottomMargin = Ui.dp(this, 12);
-        box.addView(splashProgress, progParams);
+        card.addView(splashProgress, progParams);
 
         splashStatus = Ui.text(this, getString(R.string.engine_preparing),
-                13, Ui.color(this, R.color.text_dim));
+                12, Ui.color(this, R.color.boot_hint));
         splashStatus.setGravity(Gravity.CENTER);
-        box.addView(splashStatus);
+        card.addView(splashStatus);
 
-        splashError = Ui.text(this, "", 12, Ui.color(this, R.color.danger));
+        splashError = Ui.text(this, "", 12, Color.parseColor("#DC2626"));
         splashError.setGravity(Gravity.CENTER);
         splashError.setPadding(0, Ui.dp(this, 14), 0, 0);
         splashError.setVisibility(View.GONE);
-        box.addView(splashError);
+        card.addView(splashError);
 
         errorActions = Ui.row(this);
         errorActions.setGravity(Gravity.CENTER);
-        errorActions.setPadding(0, Ui.dp(this, 18), 0, 0);
+        errorActions.setPadding(0, Ui.dp(this, 16), 0, 0);
         errorActions.setVisibility(View.GONE);
 
-        TextView retry = Ui.button(this, "Retry", true);
+        TextView retry = bootPillButton("Retry", true);
         retry.setOnClickListener(v -> engine.restart());
-        TextView viewLogs = Ui.button(this, "Logs", false);
+        TextView viewLogs = bootPillButton("Logs", false);
         viewLogs.setOnClickListener(v -> startActivity(new Intent(this, LogsActivity.class)));
+        TextView openBrowser = bootPillButton("Open Browser", false);
+        openBrowser.setOnClickListener(v -> {
+            String u = engine.entryUrl();
+            if (u != null) openExternal(Uri.parse(u));
+            else toast("Engine not listening yet");
+        });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = Ui.dp(this, 10);
+        lp.leftMargin = Ui.dp(this, 8);
         errorActions.addView(retry);
         errorActions.addView(viewLogs, lp);
-        box.addView(errorActions);
+        errorActions.addView(openBrowser, lp);
+        card.addView(errorActions);
 
-        return box;
+        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        container.addView(card, cardParams);
+        return container;
+    }
+
+    private TextView bootPillButton(String label, boolean primary) {
+        TextView btn = Ui.text(this, label, 13,
+                primary ? Color.WHITE : Ui.color(this, R.color.boot_text));
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(Ui.dp(this, 14), Ui.dp(this, 9), Ui.dp(this, 14), Ui.dp(this, 9));
+        GradientDrawable bg = Ui.rounded(this,
+                primary ? Ui.color(this, R.color.boot_text) : Color.parseColor("#F3F4F6"), 10);
+        if (!primary) {
+            bg.setStroke(Ui.dp(this, 1), Color.parseColor("#D1D5DB"));
+        }
+        btn.setBackground(bg);
+        btn.setClickable(true);
+        return btn;
     }
 
     private TextView buildFloatingMenuButton() {
-        TextView btn = Ui.text(this, "⋯", 18, Color.WHITE);
+        TextView btn = Ui.text(this, "⋯", 16, Color.WHITE);
         btn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         btn.setGravity(Gravity.CENTER);
         btn.setBackgroundResource(R.drawable.bg_menu_button);
-        btn.setAlpha(0.75f);
+        btn.setAlpha(0.72f);
         btn.setClickable(true);
         btn.setContentDescription("Shell menu");
         btn.setOnClickListener(v -> openMenuSheet());
@@ -188,9 +264,12 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
         WebView wv = new WebView(this);
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        wv.setBackgroundColor(Ui.color(this, R.color.bg));
+        wv.setBackgroundColor(Ui.color(this, R.color.boot_bg));
         if (Build.VERSION.SDK_INT >= 26) {
-            wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            try {
+                wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            } catch (Throwable ignored) {
+            }
         }
 
         WebSettings settings = wv.getSettings();
@@ -227,16 +306,24 @@ public final class MainActivity extends Activity implements Engine.Listener {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 pageLoaded = true;
-                splashView.setVisibility(View.GONE);
-                webContainer.setVisibility(View.VISIBLE);
+                if (webContainer.getVisibility() != View.VISIBLE) {
+                    webContainer.setAlpha(0f);
+                    webContainer.setVisibility(View.VISIBLE);
+                    webContainer.animate().alpha(1f).setDuration(180).withEndAction(() -> {
+                        if (splashView != null) splashView.setVisibility(View.GONE);
+                    }).start();
+                }
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 LogStore.append("WebView", "Renderer process gone; recreating WebView cleanly");
                 loadedUrl = null;
-                createWebView();
-                maybeLoadEngineUrl();
+                try {
+                    createWebView();
+                    maybeLoadEngineUrl();
+                } catch (Throwable ignored) {
+                }
                 return true;
             }
         });
@@ -387,11 +474,16 @@ public final class MainActivity extends Activity implements Engine.Listener {
         items.add(new Ui.Item("Reload interface", () -> {
             if (webView != null) webView.reload();
         }));
+        items.add(new Ui.Item("Open in system browser", () -> {
+            String u = engine.entryUrl();
+            if (u != null) openExternal(Uri.parse(u));
+            else toast("Engine not ready yet");
+        }));
         items.add(new Ui.Item("Settings", () ->
                 startActivity(new Intent(this, SettingsActivity.class))));
         items.add(new Ui.Item("Logs", () ->
                 startActivity(new Intent(this, LogsActivity.class))));
-        items.add(new Ui.Item("About", () ->
+        items.add(new Ui.Item("About & Built-in Suites", () ->
                 startActivity(new Intent(this, AboutActivity.class))));
         items.add(new Ui.Item("Restart engine", () -> {
             loadedUrl = null;
@@ -400,7 +492,20 @@ public final class MainActivity extends Activity implements Engine.Listener {
             splashView.setVisibility(View.VISIBLE);
             engine.restart();
         }, true));
-        Ui.sheet(this, "DSH Android", items);
+        Ui.sheet(this, "DeepSeek Harness", items);
+    }
+
+    private void showError(String msg) {
+        if (splashError != null) {
+            splashError.setText(msg);
+            splashError.setVisibility(View.VISIBLE);
+        }
+        if (errorActions != null) {
+            errorActions.setVisibility(View.VISIBLE);
+        }
+        if (splashSpinner != null) {
+            splashSpinner.setVisibility(View.GONE);
+        }
     }
 
     @Override
@@ -413,21 +518,26 @@ public final class MainActivity extends Activity implements Engine.Listener {
                 splashProgress.setIndeterminate(state == Engine.State.STARTING && progressPercent >= 90);
                 splashProgress.setProgress(progressPercent);
             }
+            if (splashSpinner != null && state != Engine.State.FAILED && !webViewBroken) {
+                splashSpinner.setVisibility(View.VISIBLE);
+            }
             if (state == Engine.State.FAILED) {
                 pageLoaded = false;
                 loadedUrl = null;
                 webContainer.setVisibility(View.GONE);
                 splashView.setVisibility(View.VISIBLE);
-                splashError.setVisibility(View.VISIBLE);
-                splashError.setText(engine.error() != null ? engine.error() : "Startup error");
-                errorActions.setVisibility(View.VISIBLE);
+                showError(engine.error() != null ? engine.error() : "Startup error");
             } else if (state == Engine.State.RUNNING) {
-                splashError.setVisibility(View.GONE);
-                errorActions.setVisibility(View.GONE);
+                if (!webViewBroken) {
+                    splashError.setVisibility(View.GONE);
+                    errorActions.setVisibility(View.GONE);
+                }
                 maybeLoadEngineUrl();
             } else {
-                splashError.setVisibility(View.GONE);
-                errorActions.setVisibility(View.GONE);
+                if (!webViewBroken) {
+                    splashError.setVisibility(View.GONE);
+                    errorActions.setVisibility(View.GONE);
+                }
                 if (!pageLoaded) {
                     webContainer.setVisibility(View.GONE);
                     splashView.setVisibility(View.VISIBLE);
@@ -531,7 +641,7 @@ public final class MainActivity extends Activity implements Engine.Listener {
 
     @Override
     protected void onDestroy() {
-        engine.removeListener(this);
+        if (engine != null) engine.removeListener(this);
         if (webView != null) {
             webContainer.removeAllViews();
             webView.destroy();

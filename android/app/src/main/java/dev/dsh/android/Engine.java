@@ -324,6 +324,32 @@ public final class Engine {
             env.put("TERM", "xterm-256color");
             env.put("COLORTERM", "truecolor");
             env.put("LANG", "en_US.UTF-8");
+            File shareOpenScad = new File(engineDir(), "share/openscad/libraries");
+            if (shareOpenScad.isDirectory()) {
+                env.put("OPENSCADPATH", shareOpenScad.getAbsolutePath());
+            }
+            File rizinShare = new File(engineDir(), "share/rizin");
+            if (rizinShare.isDirectory()) {
+                File rzCfgDir = new File(home, ".config/rizin");
+                if (rzCfgDir.isDirectory() || rzCfgDir.mkdirs()) {
+                    try {
+                        writeText(new File(rzCfgDir, "rizinrc"),
+                                "e dir.prefix=" + engineDir().getAbsolutePath() + "\n");
+                    } catch (IOException ignored) {
+                    }
+                }
+                env.put("RZ_PREFIX", engineDir().getAbsolutePath());
+            }
+            File sandboxesRoot = new File(home, "sandboxes");
+            for (String sub : new String[]{"github", "cad3d", "video", "re"}) {
+                File sdir = new File(sandboxesRoot, sub);
+                if (!sdir.isDirectory()) sdir.mkdirs();
+            }
+            env.put("DSH_SANDBOX_ROOT", sandboxesRoot.getAbsolutePath());
+            env.put("GH_CONFIG_DIR", new File(sandboxesRoot, "github/gh-config").getAbsolutePath());
+            env.put("GIT_SSH_COMMAND", new File(binDir, "ssh").getAbsolutePath()
+                    + " -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="
+                    + new File(home, ".ssh/known_hosts").getAbsolutePath());
             if (caPem.isFile() && caPem.length() > 0) {
                 env.put("NODE_EXTRA_CA_CERTS", caPem.getAbsolutePath());
                 env.put("SSL_CERT_FILE", caPem.getAbsolutePath());
@@ -944,8 +970,12 @@ public final class Engine {
                     + "- Read/write across the active workspace, `/storage/emulated/0` (when all-files access is granted), `$DSH_HOME` (`"
                     + home.getAbsolutePath() + "`), and `$TMPDIR` without container restrictions.\n"
                     + "- On Android, native W^X prevents `execve` from writable app data dirs: run custom binaries via `node`, `qjs`, `bash`, or `sh`, OR place compiled ARM64 ELFs in `/data/local/tmp` via `dsh-ctl sys`.\n\n"
-                    + "## Native ARM64 Bionic Workstation on `$PATH` (`" + binDir.getAbsolutePath() + "`)\n"
+                    + "## Built-in Cordis Suite Plugins & Native ARM64 Bionic Tools (`" + binDir.getAbsolutePath() + "`)\n"
                     + "- **Core**: `node` (v26.14.0), `bash` (5.3), `git` (2.56 + http/https), `rg` (ripgrep), `qjs` (QuickJS)\n"
+                    + "- **Native Git & GitHub Plugin (`github_*`)**: `gh` (2.106), `ssh`/`ssh-keygen`/`scp`/`sftp` (OpenSSH 10.6), direct REST/GraphQL/Git/SSH/Actions/Releases\n"
+                    + "- **Native 3D CAD Studio Plugin (`cad_*`)**: `openscad` (CGAL/Boost/Eigen + MCAD), `dsh-cad-convert` (Assimp GLB/GLTF/STL/OBJ/PLY/FBX/DAE), interactive 3D HTML viewer\n"
+                    + "- **Native Video Editing & NLE Plugin (`video_*`)**: `ffmpeg` (9.1), `ffprobe` (H.264/HEVC/AV1/VP9/Opus/ASS/filters/sandboxes)\n"
+                    + "- **Native Reverse Engineering Suite (`re_*`)**: `rizin` (0.9.1), `rz-bin`/`rz-asm`/`rz-diff`/`rz-find`/`rz-ax`/`rz-hash`, `yara` (4.6), isolated `/data/local/tmp/dsh-re-sandbox` execution via `dsh-ctl sys`\n"
                     + "- **Workstation**: `curl`, `sqlite3` (FTS5), `jq`, `zip`, `unzip`, `adb` (37.0.0), `xdg-open`, `open`, `dsh-ctl`\n"
                     + "- **BusyBox 1.38 (150+ UNIX tools)**: `awk`, `sed`, `find`, `xargs`, `tar`, `gzip`, `bzip2`, `xz`, `diff`, `patch`, `ps`, `top`, `kill`, `free`, `df`, `du`, `head`, `tail`, `cut`, `sort`, `uniq`, `wc`, `tr`, `tee`, `nc`, `wget`, `httpd`, `vi`, `stat`, `readlink`, `realpath`, `base64`, `sha256sum`, `timeout`, `xxd`, `tree`\n"
                     + "- Shared libraries directory (`LD_LIBRARY_PATH`): `" + nativeLibDir + "`\n\n"

@@ -59,11 +59,15 @@ public final class AboutActivity extends Activity {
 
         content.addView(sectionLabel("Bundled Bionic Subsystems"));
         LinearLayout binCard = card();
-        addValueRow(binCard, "N-API Addons, Workstation & Zero-Root Bridges",
+        addValueRow(binCard, "N-API Addons, Workstation & Deep Native Suites",
                 "libdsh_require_builtin.so · libdsh_flock.so · libdsh_pty.so · libdsh_koffi.so\n"
                         + "libdsh_landlock_run.so · libdsh_android_host.so · libdsh_ctl.so\n"
                         + "libnode.so · libbash.so · libgit.so · librg.so · libqjs_cli.so\n"
-                        + "libbusybox_cli.so (150+ applets) · libcurl_cli.so · libjq_cli.so · libsqlite3_cli.so · libzip_cli.so · libunzip_cli.so · libadb.so");
+                        + "GitHub Suite: gh 2.106 · ssh/ssh-keygen/scp/sftp (OpenSSH 10.6)\n"
+                        + "3D CAD Suite: openscad 2026 (CGAL/Eigen/Boost/MCAD) · dsh-cad-convert (Assimp 6)\n"
+                        + "Video Editing Suite: ffmpeg 9.1 · ffprobe (H.264/HEVC/AV1/VP9/Opus/ASS)\n"
+                        + "Reverse Engineering Suite: rizin 0.9.1 · rz-bin/rz-asm/rz-diff/rz-find/rz-ax/rz-hash · yara 4.6\n"
+                        + "Workstation: busybox 1.38 (150+ applets) · curl · jq · sqlite3 · zip · unzip · adb");
         content.addView(binCard);
 
         content.addView(sectionLabel("Diagnostics & Legal"));

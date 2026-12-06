@@ -72,6 +72,21 @@ def run_verify() -> None:
         ("adb", "libadb.so"),
         ("dsh-ctl", "libdsh_ctl.so"),
         ("xdg-open", "libdsh_ctl.so"),
+        ("gh", "libgh_cli.so"),
+        ("ssh", "libssh_cli.so"),
+        ("ssh-keygen", "libssh_keygen.so"),
+        ("ffmpeg", "libffmpeg_cli.so"),
+        ("ffprobe", "libffprobe_cli.so"),
+        ("openscad", "libopenscad_cli.so"),
+        ("dsh-cad-convert", "libdsh_cad_convert.so"),
+        ("rizin", "librizin_cli.so"),
+        ("rz-bin", "librz_bin_cli.so"),
+        ("rz-asm", "librz_asm_cli.so"),
+        ("rz-diff", "librz_diff_cli.so"),
+        ("rz-ax", "librz_ax_cli.so"),
+        ("rz-find", "librz_find_cli.so"),
+        ("rz-hash", "librz_hash_cli.so"),
+        ("yara", "libyara_cli.so"),
     ):
         os.symlink(JNI_ARM64 / so, bin_dir / name)
     for name, so in (
@@ -100,6 +115,10 @@ def run_verify() -> None:
         "GIT_CONFIG_NOSYSTEM": "1",
         "NODE_COMPILE_CACHE": str(cache_dir),
         "DSH_STAGE_DIR": str(engine_dir),
+        "OPENSCADPATH": str(engine_dir / "share" / "openscad" / "libraries"),
+        "RZ_PREFIX": str(engine_dir),
+        "DSH_SANDBOX_ROOT": str(home_dir / "sandboxes"),
+        "GH_CONFIG_DIR": str(home_dir / "sandboxes" / "github" / "gh-config"),
         "DSH_TELEMETRY_DISABLED": "1",
         "DSH_PERMISSION_MODE": "danger-full-access",
         "DSH_ANDROID_UNRESTRICTED": "1",
@@ -145,6 +164,115 @@ def run_verify() -> None:
     subprocess.run([str(bin_dir / "awk"), 'BEGIN{print "AWK_SYMLINK_OK"}'], check=True, env=env)
     subprocess.run([str(bin_dir / "adb"), "--version"], check=True, env=env, stdout=subprocess.DEVNULL)
     print("2b. Unrestricted sandbox-local, xdg-open/nativeFileManager, dsh-ctl, awk, and adb PASSED.")
+
+    # 3c. Mount & exercise ALL 4 built-in Cordis suite plugins + live tool execution!
+    suites_test = """
+    import assert from 'node:assert/strict';
+    import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { pathToFileURL } from 'node:url';
+
+    const pnpm = join(process.env.DSH_STAGE_DIR, 'node_modules', '.pnpm');
+    const findMod = (prefix, pkgPath) => {
+      const dir = readdirSync(pnpm).find((d) => d.startsWith(prefix));
+      assert.ok(dir, `Missing package dir starting with ${prefix}`);
+      return import(pathToFileURL(join(pnpm, dir, 'node_modules', pkgPath)).href);
+    };
+
+    const { Context } = await findMod('@deepseek-ai+cordis@', '@deepseek-ai/cordis/lib/index.js');
+    const { ToolsService } = await findMod('@deepseek-ai+dsh-tools@', '@deepseek-ai/dsh-tools/lib/index.js');
+    const nativeRegistryMod = await findMod('@deepseek-ai+dsh-tool-registry-native@', '@deepseek-ai/dsh-tool-registry-native/lib/index.js');
+
+    const ctx = new Context();
+    ctx.provide('systemPrompt', { tools: () => () => {}, section: () => () => {}, getSectionOrder: () => 100 });
+    await ctx.plugin(ToolsService);
+    await ctx.plugin(nativeRegistryMod);
+
+    for (const p of ['dsh-plugin-github', 'dsh-plugin-cad3d', 'dsh-plugin-video', 'dsh-plugin-re']) {
+      const mod = await findMod(`@deepseek-ai+${p}@`, `@deepseek-ai/${p}/lib/index.js`);
+      await ctx.plugin(mod);
+    }
+
+    const registered = ctx.tools.getAll().map((t) => t.name);
+    for (const expected of [
+      'github_auth', 'github_git', 'github_repo', 'github_collab', 'github_actions_release',
+      'cad_model', 'cad_convert', 'cad_preview',
+      'video_probe', 'video_edit', 'video_filtergraph', 'video_frames', 'video_sandbox',
+      're_triage', 're_disasm', 're_asm_diff_patch', 're_yara', 're_sandbox'
+    ]) {
+      assert.ok(registered.includes(expected), `Missing registered tool: ${expected}`);
+    }
+    const callTool = async (name, args) => {
+      const tool = ctx.tools.get(name);
+      assert.ok(tool, `Tool not found: ${name}`);
+      return await tool.execute(args, { signal: new AbortController().signal });
+    };
+
+    // Exercise 3D CAD suite (OpenSCAD + Assimp + interactive 3D preview)
+    const cadRes = await callTool('cad_model', { template: 'enclosure', outputFile: 'enclosure.stl', sandbox: true });
+    assert.equal(cadRes.ok, true, `cad_model failed: ${JSON.stringify(cadRes)}`);
+    assert.ok(cadRes.data.meshInfo?.faces > 100);
+    const convRes = await callTool('cad_convert', { action: 'convert', inputFile: cadRes.data.outputFile, outputFile: join(process.env.DSH_SANDBOX_ROOT, 'cad3d/enclosure.glb') });
+    assert.equal(convRes.ok, true);
+    assert.ok(existsSync(join(process.env.DSH_SANDBOX_ROOT, 'cad3d/enclosure.glb')));
+    const prevRes = await callTool('cad_preview', { inputFile: cadRes.data.outputFile });
+    assert.equal(prevRes.ok, true);
+    assert.ok(existsSync(prevRes.data.svgPath) && existsSync(prevRes.data.htmlPath));
+
+    // Exercise Video suite (FFmpeg + FFprobe + contact sheet + sandbox)
+    const sbVid = join(process.env.DSH_SANDBOX_ROOT, 'video');
+    mkdirSync(sbVid, { recursive: true });
+    const rawClip = join(sbVid, 'testsrc.mp4');
+    const trimClip = join(sbVid, 'trimmed.mp4');
+    const sheetPng = join(sbVid, 'sheet.png');
+    const fg = await callTool('video_filtergraph', {
+      args: ['-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=24:duration=2', '-f', 'lavfi', '-i', 'sine=frequency=880:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', rawClip]
+    });
+    assert.equal(fg.ok, true, `video_filtergraph failed: ${JSON.stringify(fg)}`);
+    const prb = await callTool('video_probe', { inputFile: rawClip });
+    assert.equal(prb.ok, true);
+    assert.ok(prb.data.streams?.length >= 2);
+    const ed = await callTool('video_edit', { operation: 'trim', inputs: [rawClip], outputFile: trimClip, startSec: '0.2', durationSec: '1.0' });
+    assert.equal(ed.ok, true);
+    const fr = await callTool('video_frames', { action: 'contact_sheet', input: trimClip, output: sheetPng, grid: '2x1', fps: 2 });
+    assert.equal(fr.ok, true);
+    const vsb = await callTool('video_sandbox', { action: 'list' });
+    assert.equal(vsb.ok, true);
+
+    // Exercise Reverse Engineering suite (rz-bin + rizin + rz-asm + yara)
+    const targetSo = join(process.env.DSH_NATIVE_LIB_DIR, 'libdsh_android_host.so');
+    const tri = await callTool('re_triage', { targetFile: targetSo, mode: 'summary' });
+    assert.equal(tri.ok, true);
+    assert.equal(tri.data.analysis?.info?.bits, 64);
+    const dis = await callTool('re_disasm', { targetFile: targetSo, action: 'functions', filter: 'NativeBridge', analyzeAll: false });
+    assert.equal(dis.ok, true);
+    assert.ok(Array.isArray(dis.data.output) && dis.data.output.length > 0);
+    const asmRes = await callTool('re_asm_diff_patch', { action: 'asm', arch: 'arm', bits: 64, input: 'nop' });
+    assert.equal(asmRes.ok, true);
+    assert.equal(asmRes.data.hex, '1f2003d5');
+    const yr = await callTool('re_yara', {
+      ruleText: 'rule HostMatch { strings: $a = "NativeBridge" ascii condition: $a }',
+      targetPath: targetSo
+    });
+    assert.equal(yr.ok, true);
+    assert.ok(yr.data.matches.length >= 1);
+
+    // Exercise Git & GitHub native suite
+    const repoDir = join(process.env.DSH_SANDBOX_ROOT, 'github', 'sample-repo');
+    mkdirSync(repoDir, { recursive: true });
+    assert.equal((await callTool('github_git', { command: 'init', cwd: repoDir })).ok, true);
+    assert.equal((await callTool('github_git', { command: 'status', cwd: repoDir })).ok, true);
+    assert.equal((await callTool('github_auth', { action: 'status' })).ok, true);
+
+    await ctx.fiber.dispose();
+    console.log('ALL_4_CORDIS_SUITES_E2E_OK', registered.length);
+    """
+    subprocess.run(
+        [str(JNI_ARM64 / "libnode.so"), "--input-type=module", "-e", suites_test],
+        check=True,
+        env=env,
+    )
+    print("2c. All 4 built-in Cordis suite plugins (GitHub, 3D CAD, Video, RE) PASSED live E2E execution.")
 
     # 4. Boot live `dsh web --no-open --host 127.0.0.1 --port 0`
     t_boot = time.monotonic()

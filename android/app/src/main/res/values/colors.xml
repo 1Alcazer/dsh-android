@@ -10,5 +10,12 @@
     <color name="danger">#F87171</color>
     <color name="ok">#4ADE80</color>
     <color name="divider">#263041</color>
-    <color name="icon_bg">#111726</color>
+    <color name="icon_bg">#F5F7FB</color>
+    <color name="icon_surface">#F5F7FB</color>
+    <!-- Authentic DeepSeek Harness 0.2.3-alpha boot canvas tokens -->
+    <color name="boot_bg">#FFFFFF</color>
+    <color name="boot_text">#0F1115</color>
+    <color name="boot_secondary">#61666B</color>
+    <color name="boot_hint">#81858C</color>
+    <color name="boot_border">#1A000000</color>
 </resources>

@@ -347,6 +347,85 @@ def patch_all() -> None:
         "DSH-ANDROID-PERF",
     )
 
+    # 14. Install & wire the 4 built-in native suite Cordis plugins + common helper + OpenSCAD/Rizin share data
+    install_native_suite_plugins()
+
+
+def install_native_suite_plugins() -> None:
+    plugins_src = ROOT / "plugins"
+    pkg_names = [
+        "dsh-android-suites-common",
+        "dsh-plugin-github",
+        "dsh-plugin-cad3d",
+        "dsh-plugin-video",
+        "dsh-plugin-re",
+    ]
+    pnpm_deepseek = PNPM / "node_modules" / "@deepseek-ai"
+    root_deepseek = STAGE / "node_modules" / "@deepseek-ai"
+    web_app_deepseek = next(PNPM.glob("@deepseek-ai+dsh-web-app@*/node_modules/@deepseek-ai"))
+    for d in (pnpm_deepseek, root_deepseek, web_app_deepseek):
+        d.mkdir(parents=True, exist_ok=True)
+
+    for pkg in pkg_names:
+        src = plugins_src / pkg
+        if not src.is_dir():
+            raise FileNotFoundError(f"Missing suite plugin source directory: {src}")
+        store_dir = PNPM / f"@deepseek-ai+{pkg}@0.2.3-alpha.3" / "node_modules" / "@deepseek-ai" / pkg
+        if store_dir.exists() or store_dir.is_symlink():
+            shutil.rmtree(store_dir)
+        store_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, store_dir)
+
+        for link_parent in (pnpm_deepseek, root_deepseek, web_app_deepseek):
+            link = link_parent / pkg
+            if link.is_symlink() or link.exists():
+                if link.is_symlink() or link.is_file():
+                    link.unlink()
+                else:
+                    shutil.rmtree(link)
+            rel = os.path.relpath(store_dir, link_parent)
+            link.symlink_to(rel)
+        print(f"plug  installed @deepseek-ai/{pkg} -> {store_dir.relative_to(STAGE)}")
+
+    preset_dir = next(PNPM.glob("@deepseek-ai+dsh-web-app@*/node_modules/@deepseek-ai/dsh-web-app/presets"))
+    plugin_block = """          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: plugin-github
+            name: '@deepseek-ai/dsh-plugin-github'
+          - id: plugin-cad3d
+            name: '@deepseek-ai/dsh-plugin-cad3d'
+          - id: plugin-video
+            name: '@deepseek-ai/dsh-plugin-video'
+          - id: plugin-re
+            name: '@deepseek-ai/dsh-plugin-re'"""
+    for preset_name in ("standard.patch.yml", "cordis.patch.yml", "ptc.patch.yml"):
+        preset_file = preset_dir / preset_name
+        replace_once(
+            preset_file,
+            "          - id: present\n            name: '@deepseek-ai/dsh-tool-present'",
+            plugin_block,
+            "@deepseek-ai/dsh-plugin-github",
+        )
+
+    share_dir = STAGE / "share"
+    openscad_src = Path("/data/user/0/com.agy/files/usr/share/openscad/libraries")
+    openscad_dst = share_dir / "openscad" / "libraries"
+    if openscad_src.is_dir():
+        if openscad_dst.exists():
+            shutil.rmtree(openscad_dst)
+        openscad_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(openscad_src, openscad_dst)
+        print(f"share copied openscad/libraries ({sum(1 for _ in openscad_dst.rglob('*'))} items)")
+
+    rizin_src = Path("/data/user/0/com.agy/files/usr/share/rizin")
+    rizin_dst = share_dir / "rizin"
+    if rizin_src.is_dir():
+        if rizin_dst.exists():
+            shutil.rmtree(rizin_dst)
+        rizin_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(rizin_src, rizin_dst)
+        print(f"share copied rizin SDB/types/magic ({sum(1 for _ in rizin_dst.rglob('*'))} items)")
+
 
 def prune_bloat() -> None:
     removed_bytes = 0
