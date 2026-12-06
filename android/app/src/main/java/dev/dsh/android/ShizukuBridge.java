@@ -19,7 +19,12 @@ import java.nio.charset.StandardCharsets;
  * providing zero-root {@code uid=2000(shell)} process execution.
  */
 public final class ShizukuBridge {
-    public static final String MANAGER_PACKAGE = "moe.shizuku.manager";
+    public static final String MANAGER_PACKAGE = "moe.shizuku.privileged.api";
+    private static final String[] MANAGER_PACKAGES = {
+            "moe.shizuku.privileged.api",
+            "moe.shizuku.manager",
+            "roro.stellar.manager"
+    };
     private static final String SERVICE_DESC = "moe.shizuku.server.IShizukuService";
     private static final String APP_DESC = "moe.shizuku.server.IShizukuApplication";
     private static final String PROC_DESC = "moe.shizuku.server.IRemoteProcess";
@@ -27,6 +32,7 @@ public final class ShizukuBridge {
     private static final int TX_VERSION = IBinder.FIRST_CALL_TRANSACTION + 2;          // 3
     private static final int TX_UID = IBinder.FIRST_CALL_TRANSACTION + 3;              // 4
     private static final int TX_NEW_PROCESS = IBinder.FIRST_CALL_TRANSACTION + 7;      // 8
+    private static final int TX_ATTACH_APP_V11 = IBinder.FIRST_CALL_TRANSACTION + 13;  // 14
     private static final int TX_REQ_PERM = IBinder.FIRST_CALL_TRANSACTION + 14;        // 15
     private static final int TX_CHECK_SELF_PERM = IBinder.FIRST_CALL_TRANSACTION + 15; // 16
     private static final int TX_ATTACH_APP_V13 = IBinder.FIRST_CALL_TRANSACTION + 17;  // 18
@@ -43,6 +49,7 @@ public final class ShizukuBridge {
 
     private static volatile IBinder serviceBinder;
     private static volatile boolean permissionGranted;
+    private static volatile boolean autoPermRequested;
     private static volatile int serverUid = -1;
     private static volatile int serverVersion = -1;
 
@@ -62,6 +69,9 @@ public final class ShizukuBridge {
                     permissionGranted = b.getBoolean("shizuku:attach-reply-permission-granted", false);
                     LogStore.append("Shizuku", "Attached uid=" + serverUid + " v=" + serverVersion
                             + " granted=" + permissionGranted);
+                    if (!permissionGranted) {
+                        requestPermissionIfNeeded();
+                    }
                 }
                 return true;
             }
@@ -123,13 +133,27 @@ public final class ShizukuBridge {
         return serviceBinder;
     }
 
-    public static boolean isInstalled(Context context) {
-        try {
-            context.getPackageManager().getPackageInfo(MANAGER_PACKAGE, 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
+    public static String resolveInstalledManager(Context context) {
+        PackageManager pm = context.getPackageManager();
+        for (String pkg : MANAGER_PACKAGES) {
+            try {
+                pm.getPackageInfo(pkg, 0);
+                return pkg;
+            } catch (PackageManager.NameNotFoundException ignored) {
+            }
         }
+        return null;
+    }
+
+    public static boolean isInstalled(Context context) {
+        return resolveInstalledManager(context) != null;
+    }
+
+    /** Automatically trigger Shizuku's one-tap authorization dialog once when alive. */
+    public static void requestPermissionIfNeeded() {
+        if (!isAlive() || hasPermission() || autoPermRequested) return;
+        autoPermRequested = true;
+        requestPermission(101);
     }
 
     public static boolean isAlive() {
@@ -271,11 +295,27 @@ public final class ShizukuBridge {
             args.writeToParcel(data, 0);
             binder.transact(TX_ATTACH_APP_V13, data, reply, 0);
             reply.readException();
+            return;
         } catch (Throwable e) {
             LogStore.append("Shizuku", "attachApplication v13 note: " + e.getMessage());
         } finally {
             reply.recycle();
             data.recycle();
+        }
+
+        // Fallback for Shizuku v11/v12 servers
+        Parcel d11 = Parcel.obtain();
+        Parcel r11 = Parcel.obtain();
+        try {
+            d11.writeInterfaceToken(SERVICE_DESC);
+            d11.writeStrongBinder(APP_STUB);
+            d11.writeString(packageName);
+            binder.transact(TX_ATTACH_APP_V11, d11, r11, 0);
+            r11.readException();
+        } catch (Throwable ignored) {
+        } finally {
+            r11.recycle();
+            d11.recycle();
         }
     }
 

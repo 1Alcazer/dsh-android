@@ -188,6 +188,27 @@ def compile_native_binaries() -> None:
     cad_dst.chmod(0o755)
     print(f"Compiled & patched {cad_dst.name}")
 
+    ctl_src = CPP_DIR / "dsh_ctl.c"
+    ctl_dst = JNI_DIR / "libdsh_ctl.so"
+    subprocess.run(
+        [
+            "clang",
+            "-std=c11",
+            "-O2",
+            "-march=armv8.1-a",
+            "-fPIE",
+            "-pie",
+            "-Wl,-z,max-page-size=16384",
+            str(ctl_src),
+            "-o",
+            str(ctl_dst),
+        ],
+        check=True,
+    )
+    patch_elf(ctl_dst)
+    ctl_dst.chmod(0o755)
+    print(f"Compiled & patched {ctl_dst.name}")
+
 
 def stage_workstation() -> None:
     JNI_DIR.mkdir(parents=True, exist_ok=True)

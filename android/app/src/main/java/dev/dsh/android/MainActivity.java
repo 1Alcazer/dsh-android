@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
@@ -133,11 +134,21 @@ public final class MainActivity extends Activity implements Engine.Listener {
                     + "). You can open the interface in Chrome or view logs.");
         }
         try {
+            AdbBridge.startDiscovery(this);
+            ShizukuBridge.requestPermissionIfNeeded();
             requestNotificationsIfNeeded();
+            root.postDelayed(this::showQuickSetupIfNeeded, 700);
         } catch (Throwable ignored) {
         }
         engine.addListener(this);
         engine.start();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AdbBridge.startDiscovery(this);
+        ShizukuBridge.requestPermissionIfNeeded();
     }
 
     /**
@@ -566,6 +577,38 @@ public final class MainActivity extends Activity implements Engine.Listener {
             Prefs.setFirstRunDone(this);
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF_PERM);
         }
+    }
+
+    private void showQuickSetupIfNeeded() {
+        if (isFinishing() || isDestroyed() || engine == null) return;
+        if (Prefs.setupPromptShown(this)) return;
+        if (engine.hasAllFilesAccess()) {
+            Prefs.setSetupPromptShown(this);
+            return;
+        }
+        Prefs.setSetupPromptShown(this);
+        Ui.confirm(
+                this,
+                "Plug & Play Access Setup",
+                "DeepSeek Harness runs agents unrestricted at native Bionic speed without root.\n\n"
+                        + "1) Grant All-Files Access once so agents can edit /storage/emulated/0 directly.\n"
+                        + "2) Shizuku / Wireless Debugging (uid=2000) auto-connects when enabled, or can be paired in Settings.",
+                "Grant All-Files",
+                "Use App Sandbox",
+                () -> {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:" + getPackageName())));
+                            return;
+                        } catch (Exception ignored) {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                            return;
+                        }
+                    }
+                    requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 7);
+                }
+        );
     }
 
     private void handleBackAction() {

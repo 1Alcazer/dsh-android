@@ -78,8 +78,8 @@ static int parse_ctl_port(const char *url) {
     return (port > 0 && port <= 65535) ? port : -1;
 }
 
-static int http_call(const char *method, const char *path, const char *body,
-                     int *out_status, StrBuf *out_body) {
+static int http_call_full(const char *method, const char *path, const char *body,
+                          int *out_status, StrBuf *out_hdrs, StrBuf *out_body) {
     const char *ctl_url = getenv("DSH_ANDROID_CTL_URL");
     const char *ctl_tok = getenv("DSH_ANDROID_CTL_TOKEN");
     int port = parse_ctl_port(ctl_url);
@@ -161,12 +161,29 @@ static int http_call(const char *method, const char *path, const char *body,
         sscanf(raw.buf, "HTTP/%*d.%*d %d", &status);
         const char *sep = strstr(raw.buf, "\r\n\r\n");
         if (sep) {
+            if (out_hdrs) sb_append_n(out_hdrs, raw.buf, (size_t)(sep - raw.buf));
             sb_append_n(out_body, sep + 4, raw.len - (size_t)((sep + 4) - raw.buf));
         }
     }
     free(raw.buf);
     *out_status = status;
     return 0;
+}
+
+static int http_call(const char *method, const char *path, const char *body,
+                     int *out_status, StrBuf *out_body) {
+    return http_call_full(method, path, body, out_status, NULL, out_body);
+}
+
+static long parse_hdr_long(const char *hdrs, const char *key, long fallback) {
+    if (!hdrs || !key) return fallback;
+    const char *p = strcasestr(hdrs, key);
+    if (!p) return fallback;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t') p++;
+    char *end = NULL;
+    long v = strtol(p, &end, 10);
+    return (end != p) ? v : fallback;
 }
 
 static void print_usage(void) {
@@ -187,6 +204,55 @@ static void print_usage(void) {
 int main(int argc, char **argv) {
     char *prog_copy = strdup(argv[0]);
     const char *prog = basename(prog_copy);
+
+    if (strcmp(prog, "rish") == 0) {
+        int start = 1;
+        if (argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
+            printf("rish (DSH Android uid=2000 bridge)\nUsage: rish -c \"<command>\"\n");
+            free(prog_copy);
+            return 0;
+        }
+        if (argc >= 3 && strcmp(argv[1], "-c") == 0) start = 2;
+        if (argc <= start) {
+            fprintf(stderr, "Usage: rish -c \"<command>\"\n");
+            free(prog_copy);
+            return 2;
+        }
+        StrBuf joined;
+        sb_init(&joined, 512);
+        for (int i = start; i < argc; i++) {
+            if (i > start) sb_append_n(&joined, " ", 1);
+            sb_append(&joined, argv[i]);
+        }
+        StrBuf body;
+        sb_init(&body, joined.len + 32);
+        sb_append(&body, "{\"command\":");
+        sb_append_json_str(&body, joined.buf);
+        sb_append(&body, "}");
+        free(joined.buf);
+
+        int status = 0;
+        StrBuf hdrs, resp;
+        sb_init(&hdrs, 1024);
+        sb_init(&resp, 4096);
+        int rc = http_call_full("POST", "/v1/sys-raw", body.buf, &status, &hdrs, &resp);
+        free(body.buf);
+        free(prog_copy);
+        if (rc != 0) {
+            free(hdrs.buf);
+            free(resp.buf);
+            return rc;
+        }
+        long exit_code = parse_hdr_long(hdrs.buf, "X-DSH-Exit-Code:", status >= 400 ? 1 : 0);
+        long out_len = parse_hdr_long(hdrs.buf, "X-DSH-Stdout-Len:", status >= 400 ? 0 : (long)resp.len);
+        if (out_len < 0) out_len = 0;
+        if ((size_t)out_len > resp.len) out_len = (long)resp.len;
+        if (out_len > 0) fwrite(resp.buf, 1, (size_t)out_len, stdout);
+        if (resp.len > (size_t)out_len) fwrite(resp.buf + out_len, 1, resp.len - (size_t)out_len, stderr);
+        free(hdrs.buf);
+        free(resp.buf);
+        return (int)exit_code;
+    }
 
     if (strcmp(prog, "xdg-open") == 0 || strcmp(prog, "open") == 0) {
         if (argc < 2) {

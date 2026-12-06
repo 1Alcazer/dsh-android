@@ -279,28 +279,37 @@ public final class SettingsActivity extends Activity implements Engine.Listener 
     @Override
     protected void onResume() {
         super.onResume();
+        AdbBridge.startDiscovery(this);
+        ShizukuBridge.requestPermissionIfNeeded();
         if (allFilesSummary != null) allFilesSummary.setText(allFilesLabel());
         if (batterySummary != null) batterySummary.setText(batteryLabel());
         if (workspacePath != null) workspacePath.setText(engine.workspaceDir().getAbsolutePath());
         updatePrivilegeSummary();
         updateEngineSummary();
+        new Thread(() -> {
+            AdbBridge.autoConnectIfNeeded(this);
+            runOnUiThread(this::updatePrivilegeSummary);
+        }, "dsh-adb-autoconn").start();
     }
 
     private void updatePrivilegeSummary() {
         if (privilegeSummary == null) return;
         StringBuilder sb = new StringBuilder();
+        String nsdConnect = AdbBridge.latestConnectTarget();
         if (ShizukuBridge.isAlive() && ShizukuBridge.hasPermission()) {
             sb.append("uid=").append(ShizukuBridge.serverUid()).append(" (Shizuku active)");
         } else if (ShizukuBridge.isAlive()) {
             sb.append("Shizuku running (tap Authorize below)");
         } else if (!Prefs.adbTarget(this).isEmpty()) {
             sb.append("Local ADB saved: ").append(Prefs.adbTarget(this));
+        } else if (!nsdConnect.isEmpty()) {
+            sb.append("Wireless ADB detected: ").append(nsdConnect).append(" (tap Pair / connect if new)");
         } else if (engine.hasAllFilesAccess()) {
             sb.append("App UID + Shared Storage (/storage/emulated/0)");
         } else {
             sb.append("App UID (grant Storage or pair Shizuku/ADB for uid=2000)");
         }
-        sb.append("\nWorkstation: node · bash · git · rg · qjs · curl · jq · sqlite3 · adb · 150+ busybox tools · dsh-ctl");
+        sb.append("\nWorkstation: node · pnpm · bash · git · gh · openscad · ffmpeg · rizin · yara · busybox · rish · dsh-ctl");
         privilegeSummary.setText(sb.toString());
     }
 
@@ -319,8 +328,9 @@ public final class SettingsActivity extends Activity implements Engine.Listener 
             updatePrivilegeSummary();
             return;
         }
-        if (ShizukuBridge.isInstalled(this)) {
-            Intent launch = getPackageManager().getLaunchIntentForPackage(ShizukuBridge.MANAGER_PACKAGE);
+        String pkg = ShizukuBridge.resolveInstalledManager(this);
+        if (pkg != null) {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
             if (launch != null) {
                 startActivity(launch);
                 toast("Start Shizuku, then return here");
@@ -349,22 +359,26 @@ public final class SettingsActivity extends Activity implements Engine.Listener 
         hint.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 12));
         content.addView(hint);
 
+        AdbBridge.startDiscovery(this);
         android.widget.EditText pairEndpoint = new android.widget.EditText(this);
-        pairEndpoint.setHint("Pairing IP:port (optional if paired)");
+        pairEndpoint.setHint("Pairing IP:port (auto-filled if active)");
+        String detectedPair = AdbBridge.latestPairingTarget();
+        if (!detectedPair.isEmpty()) pairEndpoint.setText(detectedPair);
         pairEndpoint.setTextColor(Ui.color(this, R.color.text));
         pairEndpoint.setHintTextColor(Ui.color(this, R.color.text_dim));
         content.addView(pairEndpoint);
 
         android.widget.EditText pairCode = new android.widget.EditText(this);
-        pairCode.setHint("6-digit pairing code (optional)");
+        pairCode.setHint("6-digit pairing code (optional if paired)");
         pairCode.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         pairCode.setTextColor(Ui.color(this, R.color.text));
         pairCode.setHintTextColor(Ui.color(this, R.color.text_dim));
         content.addView(pairCode);
 
         android.widget.EditText connectEndpoint = new android.widget.EditText(this);
-        connectEndpoint.setHint("Connect IP:port (e.g. 127.0.0.1:41235)");
-        String saved = Prefs.adbTarget(this);
+        connectEndpoint.setHint("Connect IP:port (auto-filled if active)");
+        String detectedConn = AdbBridge.latestConnectTarget();
+        String saved = !detectedConn.isEmpty() ? detectedConn : Prefs.adbTarget(this);
         if (!saved.isEmpty()) connectEndpoint.setText(saved);
         connectEndpoint.setTextColor(Ui.color(this, R.color.text));
         connectEndpoint.setHintTextColor(Ui.color(this, R.color.text_dim));

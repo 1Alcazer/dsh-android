@@ -1,24 +1,146 @@
 package dev.dsh.android;
 
 import android.content.Context;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Wrapper around the bundled Bionic ARM64 {@code libadb.so} client (ADB 37.0.0)
- * enabling zero-root {@code uid=2000(shell)} access via on-device Wireless Debugging.
+ * enabling zero-root {@code uid=2000(shell)} access via on-device Wireless Debugging,
+ * with zero-config {@link NsdManager} port discovery.
  */
 public final class AdbBridge {
+    private static final String TYPE_CONNECT = "_adb-tls-connect._tcp.";
+    private static final String TYPE_PAIRING = "_adb-tls-pairing._tcp.";
+
+    private static final ExecutorService NSD_RESOLVE_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "dsh-adb-nsd");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private static volatile boolean discoveryStarted = false;
+    private static volatile String discoveredConnectTarget = "";
+    private static volatile String discoveredPairingTarget = "";
+
     private AdbBridge() {
+    }
+
+    public static void startDiscovery(Context context) {
+        if (discoveryStarted || context == null) return;
+        synchronized (AdbBridge.class) {
+            if (discoveryStarted) return;
+            try {
+                NsdManager nsd = (NsdManager) context.getApplicationContext()
+                        .getSystemService(Context.NSD_SERVICE);
+                if (nsd == null) return;
+                discoveryStarted = true;
+                nsd.discoverServices(TYPE_CONNECT, NsdManager.PROTOCOL_DNS_SD,
+                        makeDiscoveryListener(nsd, false));
+                nsd.discoverServices(TYPE_PAIRING, NsdManager.PROTOCOL_DNS_SD,
+                        makeDiscoveryListener(nsd, true));
+            } catch (Throwable e) {
+                LogStore.append("ADB", "NSD discovery unavailable: " + e.getMessage());
+            }
+        }
+    }
+
+    private static NsdManager.DiscoveryListener makeDiscoveryListener(NsdManager nsd, boolean isPairing) {
+        return new NsdManager.DiscoveryListener() {
+            @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) {}
+            @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
+            @Override public void onDiscoveryStarted(String serviceType) {}
+            @Override public void onDiscoveryStopped(String serviceType) {}
+
+            @Override
+            public void onServiceFound(NsdServiceInfo info) {
+                NSD_RESOLVE_EXEC.execute(() -> resolveSingleFlight(nsd, info, isPairing));
+            }
+
+            @Override
+            public void onServiceLost(NsdServiceInfo info) {
+                if (isPairing) discoveredPairingTarget = "";
+            }
+        };
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void resolveSingleFlight(NsdManager nsd, NsdServiceInfo info, boolean isPairing) {
+        CountDownLatch latch = new CountDownLatch(1);
+        try {
+            nsd.resolveService(info, new NsdManager.ResolveListener() {
+                @Override
+                public void onResolveFailed(NsdServiceInfo si, int errorCode) {
+                    latch.countDown();
+                }
+
+                @Override
+                public void onServiceResolved(NsdServiceInfo resolved) {
+                    try {
+                        InetAddress host = resolved.getHost();
+                        int port = resolved.getPort();
+                        if (host != null && port > 0) {
+                            String hp = host.getHostAddress() + ":" + port;
+                            if (isPairing) {
+                                discoveredPairingTarget = hp;
+                            } else {
+                                discoveredConnectTarget = hp;
+                            }
+                            LogStore.append("ADB", (isPairing ? "NSD pairing=" : "NSD connect=") + hp);
+                        }
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+            latch.await(2500, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static String latestConnectTarget() {
+        return discoveredConnectTarget;
+    }
+
+    public static String latestPairingTarget() {
+        return discoveredPairingTarget;
+    }
+
+    /** Try connecting saved or NSD-discovered Wireless Debugging automatically when no ADB is online. */
+    public static boolean autoConnectIfNeeded(Context context) {
+        if (!listOnlineDevices(context).isEmpty()) return true;
+        String live = discoveredConnectTarget;
+        if (!live.isEmpty()) {
+            try {
+                connect(context, live);
+                if (!listOnlineDevices(context).isEmpty()) return true;
+            } catch (IOException ignored) {
+            }
+        }
+        String saved = Prefs.adbTarget(context);
+        if (!saved.isEmpty() && !saved.equals(live)) {
+            try {
+                connect(context, saved);
+                if (!listOnlineDevices(context).isEmpty()) return true;
+            } catch (IOException ignored) {
+            }
+        }
+        return false;
     }
 
     private static ShizukuBridge.ExecResult runAdb(Context context, List<String> args, long timeoutMs)
@@ -126,15 +248,8 @@ public final class AdbBridge {
     public static ShizukuBridge.ExecResult execShell(Context context, String command, long timeoutMs)
             throws IOException {
         List<String> online = listOnlineDevices(context);
-        if (online.isEmpty()) {
-            String saved = Prefs.adbTarget(context);
-            if (!saved.isEmpty()) {
-                try {
-                    connect(context, saved);
-                    online = listOnlineDevices(context);
-                } catch (IOException ignored) {
-                }
-            }
+        if (online.isEmpty() && autoConnectIfNeeded(context)) {
+            online = listOnlineDevices(context);
         }
         if (online.isEmpty()) {
             throw new IOException("No local ADB device online. Pair Wireless Debugging in DSH Settings.");

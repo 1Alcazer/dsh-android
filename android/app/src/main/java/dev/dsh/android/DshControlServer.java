@@ -250,7 +250,18 @@ public final class DshControlServer {
                 writeJson(out, 400, errorJson("Missing command"));
                 return;
             }
-            executePrivileged(command, timeoutMs, out);
+            executePrivileged(command, timeoutMs, false, out);
+            return;
+        }
+        if ("POST".equals(method) && "/v1/sys-raw".equals(path)) {
+            JSONObject body = new JSONObject(reqBody.isEmpty() ? "{}" : reqBody);
+            String command = body.optString("command", "").trim();
+            long timeoutMs = body.optLong("timeoutMs", DEFAULT_SYS_TIMEOUT_MS);
+            if (command.isEmpty()) {
+                writeRawSysError(out, 400, "rish: missing command\n");
+                return;
+            }
+            executePrivileged(command, timeoutMs, true, out);
             return;
         }
         writeJson(out, 404, errorJson("Unknown endpoint: " + method + " " + path));
@@ -303,8 +314,14 @@ public final class DshControlServer {
         root.put("shizuku", shizuku);
 
         List<String> adbOnline = AdbBridge.listOnlineDevices(app);
+        if (adbOnline.isEmpty() && (!AdbBridge.latestConnectTarget().isEmpty() || !Prefs.adbTarget(app).isEmpty())) {
+            AdbBridge.autoConnectIfNeeded(app);
+            adbOnline = AdbBridge.listOnlineDevices(app);
+        }
         JSONObject adb = new JSONObject()
                 .put("savedTarget", Prefs.adbTarget(app))
+                .put("nsdConnectTarget", AdbBridge.latestConnectTarget())
+                .put("nsdPairingTarget", AdbBridge.latestPairingTarget())
                 .put("onlineDevices", new JSONArray(adbOnline))
                 .put("shellReady", !adbOnline.isEmpty());
         root.put("adb", adb);
@@ -322,25 +339,43 @@ public final class DshControlServer {
         return root;
     }
 
-    private void executePrivileged(String command, long timeoutMs, OutputStream out) throws Exception {
-        String backend = null;
+    private void executePrivileged(String command, long timeoutMs, boolean rawFrame, OutputStream out)
+            throws Exception {
+        String backend;
         ShizukuBridge.ExecResult res;
         if (ShizukuBridge.isAlive() && ShizukuBridge.hasPermission()) {
             backend = "shizuku";
             res = ShizukuBridge.exec(command, timeoutMs);
+        } else if (!AdbBridge.listOnlineDevices(app).isEmpty() || AdbBridge.autoConnectIfNeeded(app)) {
+            backend = "adb";
+            res = AdbBridge.execShell(app, command, timeoutMs);
         } else {
-            List<String> online = AdbBridge.listOnlineDevices(app);
-            if (!online.isEmpty() || !Prefs.adbTarget(app).isEmpty()) {
-                backend = "adb";
-                res = AdbBridge.execShell(app, command, timeoutMs);
+            String msg = "No non-root uid=2000 privilege backend connected. Enable Shizuku or Wireless debugging in DSH Settings.";
+            if (rawFrame) {
+                writeRawSysError(out, 403, msg + "\n");
             } else {
-                JSONObject err = new JSONObject()
+                writeJson(out, 403, new JSONObject()
                         .put("ok", false)
                         .put("backend", "none")
-                        .put("error", "No non-root uid=2000 privilege backend connected. Enable Shizuku or pair Wireless ADB in DSH Settings.");
-                writeJson(out, 403, err);
-                return;
+                        .put("error", msg));
             }
+            return;
+        }
+        if (rawFrame) {
+            byte[] stdoutBytes = res.stdout.getBytes(StandardCharsets.UTF_8);
+            byte[] stderrBytes = res.stderr.getBytes(StandardCharsets.UTF_8);
+            String hdr = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: application/octet-stream\r\n"
+                    + "X-DSH-Backend: " + backend + "\r\n"
+                    + "X-DSH-Exit-Code: " + res.exitCode + "\r\n"
+                    + "X-DSH-Stdout-Len: " + stdoutBytes.length + "\r\n"
+                    + "Content-Length: " + (stdoutBytes.length + stderrBytes.length) + "\r\n"
+                    + "Connection: close\r\n\r\n";
+            out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+            if (stdoutBytes.length > 0) out.write(stdoutBytes);
+            if (stderrBytes.length > 0) out.write(stderrBytes);
+            out.flush();
+            return;
         }
         JSONObject ok = new JSONObject()
                 .put("ok", res.exitCode == 0)
@@ -349,6 +384,20 @@ public final class DshControlServer {
                 .put("stdout", res.stdout)
                 .put("stderr", res.stderr);
         writeJson(out, 200, ok);
+    }
+
+    private static void writeRawSysError(OutputStream out, int code, String msg) throws IOException {
+        byte[] payload = msg.getBytes(StandardCharsets.UTF_8);
+        String reason = code == 400 ? "Bad Request" : "Forbidden";
+        String hdr = "HTTP/1.1 " + code + " " + reason + "\r\n"
+                + "Content-Type: text/plain; charset=utf-8\r\n"
+                + "X-DSH-Exit-Code: 1\r\n"
+                + "X-DSH-Stdout-Len: 0\r\n"
+                + "Content-Length: " + payload.length + "\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+        out.write(payload);
+        out.flush();
     }
 
     private void postNotification(String title, String message) {

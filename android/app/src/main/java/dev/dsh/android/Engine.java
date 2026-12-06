@@ -265,6 +265,16 @@ public final class Engine {
             ensureAndroidInstructions(home, binDir, nativeLibDir);
 
             DshControlServer ctl = ensureControlServer();
+            AdbBridge.startDiscovery(app);
+            new Thread(() -> {
+                try {
+                    ShizukuBridge.requestPermissionIfNeeded();
+                    if (!ShizukuBridge.isAlive() || !ShizukuBridge.hasPermission()) {
+                        AdbBridge.autoConnectIfNeeded(app);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }, "dsh-auto-priv").start();
 
             File compileCacheDir = new File(app.getCodeCacheDir(), "node-compile-cache");
             if (!compileCacheDir.isDirectory()) compileCacheDir.mkdirs();
@@ -1007,7 +1017,7 @@ public final class Engine {
                     + "- `dsh-ctl open <url_or_path>` / `xdg-open <target>` — Open links/files in Android apps\n"
                     + "- `dsh-ctl clipboard get` / `dsh-ctl clipboard set \"<text>\"` — Clipboard IPC\n"
                     + "- `dsh-ctl speak \"<text>\"` — Android TextToSpeech\n"
-                    + "- `dsh-ctl sys \"<cmd>\"` — Execute shell command with `uid=2000(shell)` privilege (auto-routes via Shizuku or paired local Wireless ADB): run `screencap -p`, `uiautomator dump`, `input tap/swipe/text`, `pm`, `am`, `settings`, `dumpsys`, `logcat`, and access `/data/local/tmp` or `/storage/emulated/0/Android/data` without root.\n";
+                    + "- `dsh-ctl sys \"<cmd>\"` or `rish -c \"<cmd>\"` — Execute shell command with `uid=2000(shell)` privilege (auto-routes via Shizuku or NSD-discovered Wireless ADB): run `screencap -p`, `uiautomator dump`, `input tap/swipe/text`, `pm`, `am`, `settings`, `dumpsys`, `logcat`, and access `/data/local/tmp` or `/storage/emulated/0/Android/data` without root.\n";
             writeText(agentsMd, doc);
         } catch (IOException ignored) {
         }

@@ -314,6 +314,7 @@ Java_dev_dsh_android_NativeBridge_nativeEnsureSymlinks(
         {"unzip", "libunzip_cli.so", 1},
         {"adb", "libadb.so", 1},
         {"dsh-ctl", "libdsh_ctl.so", 1},
+        {"rish", "libdsh_ctl.so", 1},
         {"xdg-open", "libdsh_ctl.so", 1},
         {"open", "libdsh_ctl.so", 1},
         {"gh", "libgh_cli.so", 1},

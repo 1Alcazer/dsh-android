@@ -11,6 +11,7 @@ public final class Prefs {
     private static final String FIRST_RUN = "first_run_done";
     private static final String UNRESTRICTED = "unrestricted_mode";
     private static final String ADB_TARGET = "adb_target";
+    private static final String SETUP_PROMPT_SHOWN = "setup_prompt_shown";
 
     private Prefs() {
     }
@@ -59,5 +60,13 @@ public final class Prefs {
 
     public static void setFirstRunDone(Context context) {
         sp(context).edit().putBoolean(FIRST_RUN, true).apply();
+    }
+
+    public static boolean setupPromptShown(Context context) {
+        return sp(context).getBoolean(SETUP_PROMPT_SHOWN, false);
+    }
+
+    public static void setSetupPromptShown(Context context) {
+        sp(context).edit().putBoolean(SETUP_PROMPT_SHOWN, true).apply();
     }
 }

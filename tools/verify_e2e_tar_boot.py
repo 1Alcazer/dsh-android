@@ -71,6 +71,7 @@ def run_verify() -> None:
         ("unzip", "libunzip_cli.so"),
         ("adb", "libadb.so"),
         ("dsh-ctl", "libdsh_ctl.so"),
+        ("rish", "libdsh_ctl.so"),
         ("xdg-open", "libdsh_ctl.so"),
         ("gh", "libgh_cli.so"),
         ("ssh", "libssh_cli.so"),
@@ -161,9 +162,10 @@ def run_verify() -> None:
         env=env,
     )
     subprocess.run([str(bin_dir / "dsh-ctl"), "--help"], check=True, env=env, stdout=subprocess.DEVNULL)
+    subprocess.run([str(bin_dir / "rish"), "--help"], check=True, env=env, stdout=subprocess.DEVNULL)
     subprocess.run([str(bin_dir / "awk"), 'BEGIN{print "AWK_SYMLINK_OK"}'], check=True, env=env)
     subprocess.run([str(bin_dir / "adb"), "--version"], check=True, env=env, stdout=subprocess.DEVNULL)
-    print("2b. Unrestricted sandbox-local, xdg-open/nativeFileManager, dsh-ctl, awk, and adb PASSED.")
+    print("2b. Unrestricted sandbox-local, xdg-open/nativeFileManager, dsh-ctl, rish, awk, and adb PASSED.")
 
     # 3c. Mount & exercise ALL 4 built-in Cordis suite plugins + live tool execution!
     suites_test = """
