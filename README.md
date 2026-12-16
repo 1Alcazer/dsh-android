@@ -1,6 +1,27 @@
 # DeepSeek Harness Android (`dev.dsh.android`)
 
-Full **DeepSeek Harness (`@deepseek-ai/dsh@0.2.3-alpha.3` + Cordis `4.2.0-alpha.2`)** with a **native Android ARM64 (Bionic ELF64) backend** (Node.js `26.14.0`, native C/C++/Go/Rust CLI tools, and 5 N-API `.so` addons; no `proot`, no glibc container, W^X `targetSdk=35` compliant, 16 KB ELF page-aligned) paired with an Android `WebView` frontend (`@deepseek-ai/dsh-web-frontend`), built-in native Cordis domain suites (`GitHub`, `3D CAD`, `Video & Photo`, `Reverse Engineering`), and `uid=2000` Shizuku/ADB escalation bridges.
+<p align="center">
+  <a href="https://github.com/1Alcazer/dsh-android/releases/latest">
+    <img src="https://img.shields.io/github/v/release/1Alcazer/dsh-android?style=for-the-badge&color=4ADE80" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/1Alcazer/dsh-android/releases/download/v0.3.0-rc.2-suites/DSH-Android-0.3.0-rc.2-arm64.apk">
+    <img src="https://img.shields.io/badge/Download-ARM64_APK_(165.10_MiB)-5B7CFA?style=for-the-badge&logo=android&logoColor=white" alt="Download DSH Android APK" />
+  </a>
+  <img src="https://img.shields.io/badge/Runtime-Node_v26.14_Bionic-339933?style=for-the-badge&logo=node.js&logoColor=white" alt="Node 26 Bionic" />
+  <img src="https://img.shields.io/badge/Access-Zero--Root_Shizuku_%2B_ADB-F59E0B?style=for-the-badge" alt="Zero-Root Shizuku + ADB" />
+</p>
+
+## Measured ARM64 Bionic Benchmarks (`v0.3.0-rc.2`)
+
+| Metric | Measured Result |
+| :--- | :--- |
+| APK Size / Compressed Engine | `165.10 MiB` APK · `52 MiB` `dsh-engine.tar.gz` (`235.6 MiB` desktop bloat pruned) |
+| Cold Engine Extraction | `5,951 ms` (`28,131` entries, `3,765` symlinks) |
+| Cold Server Boot (`dsh web` on `libnode.so`) | `7,597 ms` (`GET / 200 OK` `50,075` bytes) |
+| Native Alignment & Integrity | 252 shared libraries verified 16KB ELF `p_align`, APK v2+v3 signed, all 6 subsystems + 4 suites E2E |
+
+
+Full **DeepSeek Harness (`@deepseek-ai/dsh@0.3.0-rc.2` + Cordis `4.2.0`)** with a **native Android ARM64 (Bionic ELF64) backend** (Node.js `26.14.0`, native C/C++/Go/Rust CLI tools, and 5 N-API `.so` addons; no `proot`, no glibc container, W^X `targetSdk=35` compliant, 16 KB ELF page-aligned) paired with an Android `WebView` frontend (`@deepseek-ai/dsh-web-frontend`), built-in native Cordis domain suites (`GitHub`, `3D CAD`, `Video & Photo`, `Reverse Engineering`), and `uid=2000` Shizuku/ADB escalation bridges.
 
 ## Architecture
 
