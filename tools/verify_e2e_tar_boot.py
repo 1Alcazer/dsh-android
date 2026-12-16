@@ -324,10 +324,10 @@ def run_verify() -> None:
             html = resp.read().decode("utf-8", errors="replace")
             assert resp.status == 200
             assert "__DSH_BOOT__" in html
-            assert "0.2.3-alpha.3" in html
+            assert "0.3.0-rc.2" in html
             assert "dsh-android-perf" in html
             assert "interactive-widget=resizes-content" in html
-            print(f"4. GET / 200 OK ({len(html)} bytes, cookies={len(cj)}, __DSH_BOOT__ + 0.2.3-alpha.3 + dsh-android-perf)")
+            print(f"4. GET / 200 OK ({len(html)} bytes, cookies={len(cj)}, __DSH_BOOT__ + 0.3.0-rc.2 + dsh-android-perf)")
         base_url = entry_url.split("?", 1)[0]
         manifest_url = base_url.rstrip("/") + "/manifest.webmanifest"
         with opener.open(manifest_url, timeout=10) as resp:

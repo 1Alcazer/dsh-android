@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DeepSeek Harness</string>
-    <string name="app_subtitle">DeepSeek Harness 0.2.3-alpha, running natively</string>
+    <string name="app_subtitle">DeepSeek Harness 0.3.0-rc.2, running natively</string>
     <string name="engine_preparing">Loading plugins…</string>
 </resources>

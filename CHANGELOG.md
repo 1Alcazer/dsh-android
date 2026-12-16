@@ -5,6 +5,15 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.0-rc.2] - 2026-12-16
+
+Upgraded Android runtime engine to upstream **`@deepseek-ai/dsh@0.3.0-rc.2`** on Bionic ARM64 with lean optimizations and zero-root Shizuku/ADB integration.
+
+### Changed & Optimized
+- **Upstream `@deepseek-ai/dsh@0.3.0-rc.2`**: Updated all 4 Android Cordis suites (`github`, `cad3d`, `video`, `re`), `@deepseek-ai/dsh-util-file-operations` + `@deepseek-ai/dsh-exec-host` SELinux `link(2)`/`createIfAbsent` fallbacks, and `rish` wrapper fallback in `dsh-android-suites-common`.
+- **Lean Runtime & Bionic Compiler Optimization**: Pruned `235.6 MiB` of desktop prebuilds, source maps, type definitions, and docs (`dsh-engine.tar.gz` reduced to `52 MiB`), and compiled native helpers (`libdsh_ctl.so`, `libdsh_android_host.so`, `libdsh_cad_convert.so`) with `-O3 -march=armv8.1-a -ffunction-sections -fdata-sections -Wl,--gc-sections`.
+- **Provider Presets (`provider-presets.json`)**: Added `deepseek-anthropic` (`https://api.deepseek.com/anthropic/v1`, `deepseek-flash` / `deepseek-v4-pro`) and `local-free` (`http://127.0.0.1:8080/v1`, `local-model`).
+
 ## [0.2.3-hybrid-workstation] - 2026-12-04
 
 Upgraded **DSH Hybrid Native (`0.2.3-alpha.3`)** into a full-featured native

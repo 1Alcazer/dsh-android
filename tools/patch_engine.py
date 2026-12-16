@@ -625,36 +625,44 @@ const STARTUP_ENVIRONMENT_NAMES = new Set([
         "DSH-ANDROID-ROUTE-RENAME",
     )
 
-    # 17d. dsh-fs-local/lib/index.js (write tool createIfAbsent)
-    replace_glob_all(
-        "@deepseek-ai+dsh-fs-local@*/node_modules/@deepseek-ai/dsh-fs-local/lib/index.js",
-        '''\t\tif (options.createIfAbsent) try {
-\t\t\tawait linkFile(tempPath, absolutePath);
-\t\t} catch (error) {
-\t\t\tawait throwGuardedCreateFailure(error, absolutePath, displayPath, inspectPublicationTarget);
-\t\t}''',
-        '''\t\tif (options.createIfAbsent) try {
-\t\t\tawait linkFile(tempPath, absolutePath);
-\t\t} catch (error) {
-\t\t\t/* DSH-ANDROID-CREATEIFABSENT-RENAME */
-\t\t\tif (platform === "android" && error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
-\t\t\t\tlet exists = true;
-\t\t\t\ttry {
-\t\t\t\t\tawait inspectPublicationTarget(absolutePath);
-\t\t\t\t} catch (statError) {
-\t\t\t\t\tif (statError instanceof Error && "code" in statError && statError.code === "ENOENT") exists = false;
-\t\t\t\t\telse throw error;
-\t\t\t\t}
-\t\t\t\tif (exists) {
-\t\t\t\t\tconst existsErr = Object.assign(new Error(`EEXIST: file already exists, link '${tempPath}' -> '${absolutePath}'`), { code: "EEXIST", errno: -17, syscall: "link", path: absolutePath });
-\t\t\t\t\tawait throwGuardedCreateFailure(existsErr, absolutePath, displayPath, inspectPublicationTarget);
+    # 17d. dsh-util-file-operations + dsh-exec-host/lib/daemon.js (write tool createIfAbsent)
+    create_if_absent_old = '''\t\t\tif (options.createIfAbsent === true) try {
+\t\t\t\tawait (hooks.linkFile ?? fs.link)(tempPath, path);
+\t\t\t} catch (error) {
+\t\t\t\tawait guardedCreateFailure(error, path, display);
+\t\t\t}'''
+    create_if_absent_new = '''\t\t\tif (options.createIfAbsent === true) try {
+\t\t\t\tawait (hooks.linkFile ?? fs.link)(tempPath, path);
+\t\t\t} catch (error) {
+\t\t\t\t/* DSH-ANDROID-CREATEIFABSENT-RENAME */
+\t\t\t\tif (platform === "android" && (codeOf(error) === "EACCES" || codeOf(error) === "EPERM" || codeOf(error) === "EXDEV")) {
+\t\t\t\t\tlet exists = true;
+\t\t\t\t\ttry {
+\t\t\t\t\t\tawait (hooks.inspectPublicationTarget ?? ((target) => fs.lstat(target, { bigint: true })))(path);
+\t\t\t\t\t} catch (statError) {
+\t\t\t\t\t\tif (absent(statError)) exists = false;
+\t\t\t\t\t\telse throw error;
+\t\t\t\t\t}
+\t\t\t\t\tif (exists) {
+\t\t\t\t\t\tconst existsErr = Object.assign(new Error(`EEXIST: file already exists, link '${tempPath}' -> '${path}'`), { code: "EEXIST", errno: -17, syscall: "link", path });
+\t\t\t\t\t\tawait guardedCreateFailure(existsErr, path, display);
+\t\t\t\t\t} else {
+\t\t\t\t\t\tawait fs.rename(tempPath, path);
+\t\t\t\t\t}
 \t\t\t\t} else {
-\t\t\t\t\tawait rename(tempPath, absolutePath);
+\t\t\t\t\tawait guardedCreateFailure(error, path, display);
 \t\t\t\t}
-\t\t\t} else {
-\t\t\t\tawait throwGuardedCreateFailure(error, absolutePath, displayPath, inspectPublicationTarget);
-\t\t\t}
-\t\t}''',
+\t\t\t}'''
+    replace_glob_all(
+        "*/node_modules/@deepseek-ai/dsh-util-file-operations/lib/index.js",
+        create_if_absent_old,
+        create_if_absent_new,
+        "DSH-ANDROID-CREATEIFABSENT-RENAME",
+    )
+    replace_glob_all(
+        "*/node_modules/@deepseek-ai/dsh-exec-host/lib/daemon.js",
+        create_if_absent_old,
+        create_if_absent_new,
         "DSH-ANDROID-CREATEIFABSENT-RENAME",
     )
 
@@ -954,7 +962,7 @@ def install_native_suite_plugins() -> None:
         src = plugins_src / pkg
         if not src.is_dir():
             raise FileNotFoundError(f"Missing suite plugin source directory: {src}")
-        store_dir = PNPM / f"@deepseek-ai+{pkg}@0.2.3-alpha.3" / "node_modules" / "@deepseek-ai" / pkg
+        store_dir = PNPM / f"@deepseek-ai+{pkg}@0.3.0-rc.2" / "node_modules" / "@deepseek-ai" / pkg
         if store_dir.exists() or store_dir.is_symlink():
             shutil.rmtree(store_dir)
         store_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -983,7 +991,7 @@ def install_native_suite_plugins() -> None:
             ensure_symlink(peer_deepseek / dep_name, dep_target)
 
     # CRITICAL: @deepseek-ai/dsh-app-boot bundle plugin resolution walks dsh-web-app & dsh package.json dependencies!
-    suite_deps = {f"@deepseek-ai/{p}": "0.2.3-alpha.3" for p in pkg_names}
+    suite_deps = {f"@deepseek-ai/{p}": "0.3.0-rc.2" for p in pkg_names}
     for pkg_json in list(PNPM.glob("@deepseek-ai+dsh-web-app@*/node_modules/@deepseek-ai/dsh-web-app/package.json")) + list(
         PNPM.glob("@deepseek-ai+dsh@*/node_modules/@deepseek-ai/dsh/package.json")
     ):
@@ -1067,16 +1075,31 @@ def prune_bloat() -> None:
             sz = sum(f.stat().st_size for f in pre.rglob("*") if f.is_file())
             shutil.rmtree(pre)
             removed_bytes += sz
-    for f in list(PNPM.rglob("*.map")) + list(PNPM.rglob("*.d.ts")) + list(PNPM.rglob("*.ts")):
-        rel = str(f)
-        if f.name.endswith(".map") or "/lib/types/" in rel:
-            try:
-                sz = f.stat().st_size
-                f.unlink()
+    # 3. Strip source maps, TypeScript declaration/source trees, and upstream docs
+    for pkg_dir in list(PNPM.glob("@deepseek-ai+*/node_modules/@deepseek-ai/*")):
+        for sub in ("src", "docs"):
+            sp = pkg_dir / sub
+            if sp.is_dir():
+                sz = sum(f.stat().st_size for f in sp.rglob("*") if f.is_file())
+                shutil.rmtree(sp)
                 removed_bytes += sz
-            except OSError:
-                pass
-    print(f"Pruned {removed_bytes / (1024 * 1024):.1f} MiB of desktop prebuilds/conpty/maps/libreoffice")
+    for f in list(PNPM.rglob("*.map")) + list(PNPM.rglob("*.d.ts")) + list(PNPM.rglob("*.d.mts")) + list(PNPM.rglob("*.d.cts")) + list(PNPM.rglob("*.tsbuildinfo")):
+        try:
+            sz = f.stat().st_size
+            f.unlink()
+            removed_bytes += sz
+        except OSError:
+            pass
+    for doc_name in ("CHANGELOG.md", "CHANGELOG"):
+        for f in PNPM.rglob(doc_name):
+            if f.is_file():
+                try:
+                    sz = f.stat().st_size
+                    f.unlink()
+                    removed_bytes += sz
+                except OSError:
+                    pass
+    print(f"Pruned {removed_bytes / (1024 * 1024):.1f} MiB of desktop prebuilds/conpty/maps/dts/src/docs/libreoffice")
 
 
 if __name__ == "__main__":

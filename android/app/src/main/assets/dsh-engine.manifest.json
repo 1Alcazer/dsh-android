@@ -1,14 +1,14 @@
 {
   "schema": 2,
   "upstream": "deepseek-ai/deepseek-harness",
-  "version": "0.2.3-alpha.3",
-  "cordisVersion": "4.2.0-alpha.2",
+  "version": "0.3.0-rc.2",
+  "cordisVersion": "4.2.0",
   "arch": "arm64-v8a",
   "nodeVersion": "26.14.0",
   "entry": "node_modules/@deepseek-ai/dsh/lib/bin.js",
-  "sha256": "c295070c918a391bbf9a0082ca15442dffce31b5ec1f4a7b04d02a890b8ea64f",
-  "archiveBytes": 73471176,
-  "unpackedBytes": 292966132,
-  "entries": 39876,
-  "symlinks": 3549
+  "sha256": "da124043a95e838cfcf0f88dc9555f489b7e409c7bb62abb4f4419c331cf5f7d",
+  "archiveBytes": 53806990,
+  "unpackedBytes": 215706404,
+  "entries": 28131,
+  "symlinks": 3765
 }

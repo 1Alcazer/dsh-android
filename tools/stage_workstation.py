@@ -143,6 +143,7 @@ def patch_elf(path: Path) -> None:
 
 def compile_native_binaries() -> None:
     JNI_DIR.mkdir(parents=True, exist_ok=True)
+    opt_flags = ["-O3", "-march=armv8.1-a", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Wl,-z,max-page-size=16384"]
     host_src = CPP_DIR / "dsh_android_host.c"
     host_dst = JNI_DIR / "libdsh_android_host.so"
     subprocess.run(
@@ -150,9 +151,7 @@ def compile_native_binaries() -> None:
             "clang",
             "-shared",
             "-fPIC",
-            "-O2",
-            "-march=armv8.1-a",
-            "-Wl,-z,max-page-size=16384",
+            *opt_flags,
             "-Wl,-rpath,$ORIGIN",
             str(host_src),
             "-llog",
@@ -171,12 +170,10 @@ def compile_native_binaries() -> None:
         [
             "clang++",
             "-std=c++17",
-            "-O2",
-            "-march=armv8.1-a",
+            *opt_flags,
             f"-I{PREFIX / 'include'}",
             f"-L{PREFIX / 'lib'}",
             "-lassimp",
-            "-Wl,-z,max-page-size=16384",
             "-Wl,-rpath,$ORIGIN",
             str(cad_src),
             "-o",
@@ -194,11 +191,9 @@ def compile_native_binaries() -> None:
         [
             "clang",
             "-std=c11",
-            "-O2",
-            "-march=armv8.1-a",
+            *opt_flags,
             "-fPIE",
             "-pie",
-            "-Wl,-z,max-page-size=16384",
             str(ctl_src),
             "-o",
             str(ctl_dst),

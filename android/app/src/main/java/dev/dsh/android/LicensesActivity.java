@@ -16,7 +16,7 @@ import java.nio.charset.StandardCharsets;
 public final class LicensesActivity extends Activity {
     private static final String[][] ENTRIES = {
             {"Third-Party Notices", "NOTICE.txt", "Component inventory and attribution"},
-            {"DeepSeek Harness (MIT)", "DSH-MIT.txt", "@deepseek-ai/dsh@0.2.3-alpha.3 & Cordis"},
+            {"DeepSeek Harness (MIT)", "DSH-MIT.txt", "@deepseek-ai/dsh@0.3.0-rc.2 & Cordis"},
             {"Node.js (MIT)", "Node-MIT.txt", "Node.js v26.14.0 ARM64 Bionic runtime"},
             {"GNU GPL v3.0", "GPL-3.0.txt", "GNU Bash v5.3 shell runtime"},
             {"GNU GPL v2.0", "GPL-2.0.txt", "Git v2.56 VCS binaries"},

@@ -29,6 +29,7 @@ const LIB_FALLBACK_MAP = {
 	"rz-hash": "librz_hash_cli.so",
 	yara: "libyara_cli.so",
 	"dsh-ctl": "libdsh_ctl.so",
+	rish: "libdsh_ctl.so",
 	strings: "libbusybox_cli.so",
 	adb: "libadb.so"
 };

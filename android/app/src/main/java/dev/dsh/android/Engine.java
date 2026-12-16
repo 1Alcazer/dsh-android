@@ -287,7 +287,7 @@ public final class Engine {
             String hwSummary = NativeBridge.nativeHardwareSummary();
             LogStore.append("Native", "Hardware: " + hwSummary);
 
-            updateState(State.STARTING, "Booting Node.js 26 + DSH 0.2.3-alpha.3…", 92, 0, null, null);
+            updateState(State.STARTING, "Booting Node.js 26 + DSH 0.3.0-rc.2…", 92, 0, null, null);
 
             File nodeExe = new File(nativeLibDir, "libnode.so");
             File binJs = new File(engineDir(), ENGINE_ENTRY);

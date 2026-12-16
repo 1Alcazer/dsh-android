@@ -26,7 +26,7 @@ MANIFEST = APP_MAIN / "AndroidManifest.xml"
 
 BUILD_DIR = ROOT / "build" / "apk"
 DIST_DIR = ROOT / "dist"
-OUTPUT_APK = DIST_DIR / "DSH-Android-0.2.3-alpha.3-arm64.apk"
+OUTPUT_APK = DIST_DIR / "DSH-Android-0.3.0-rc.2-arm64.apk"
 
 ANDROID_JAR = Path("/data/user/0/com.agy/files/.gemini/antigravity-app/scratch/dsh-native/app/libs/android-35/android.jar")
 KEYSTORE = Path("/data/user/0/com.agy/files/.gemini/antigravity-app/scratch/android-debug.keystore")

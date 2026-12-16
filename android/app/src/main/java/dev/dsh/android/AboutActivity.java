@@ -36,11 +36,11 @@ public final class AboutActivity extends Activity {
         content.addView(sectionLabel("Application"));
         LinearLayout appCard = card();
         addValueRow(appCard, "DSH Android",
-                "v0.2.3-alpha.3 · Upstream DeepSeek Harness (841f76d3)");
+                "v0.3.0-rc.2 · Upstream DeepSeek Harness");
         addValueRow(appCard, "Runtime Architecture",
                 "100% Native Android ARM64 / ARMv8.1-A Bionic (W^X targetSdk 35, 16KB page aligned)");
         addValueRow(appCard, "Microkernel & JS Runtime",
-                "Node.js v26.14.0 Bionic · Cordis v4.2.0-alpha.2 · node:sqlite FTS5");
+                "Node.js v26.14.0 Bionic · Cordis v4.2.0 · node:sqlite FTS5");
         content.addView(appCard);
 
         content.addView(sectionLabel("Device & Tuning"));
